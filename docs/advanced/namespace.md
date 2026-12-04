@@ -1,0 +1,124 @@
+---
+level: 深入
+tags: [Network Namespace, veth, 容器网络, CNI, Linux Bridge]
+summary: Linux 网络命名空间与容器网络：veth pair、网桥与路由如何实现容器隔离，以及为什么容器网络问题常出在 Namespace 边界。
+---
+
+# 网络命名空间与容器网络
+
+> [!ABSTRACT] 一句话版本
+> - Network Namespace 隔离的是网络协议栈：接口、路由表、iptables 规则都是独立的。
+> - veth pair 像一根两端可插入不同 Namespace 的虚拟网线。
+> - 容器网络本质是 Namespace + veth + 网桥/路由 + NAT 的组合。
+
+## 一、Namespace 是什么
+
+```bash
+ip netns add ns1
+ip netns exec ns1 ip addr
+ip netns exec ns1 ip route
+```
+
+不同 Namespace 的接口与路由互不可见；这是容器网络隔离的基础。
+
+<figure class="fig">
+<svg viewBox="0 0 760 210" class="dg" role="img" aria-label="图 1：容器出网链路，每一步都对应一个 Namespace 边界">
+<text class="ts" x="380" y="24" text-anchor="middle">容器网络问题的根因常在 Namespace 边界</text>
+<rect class="b1" x="25" y="66" width="125" height="44" rx="9"/>
+<rect class="b2" x="175" y="66" width="125" height="44" rx="9"/>
+<rect class="b3" x="325" y="66" width="125" height="44" rx="9"/>
+<rect class="b5" x="475" y="66" width="125" height="44" rx="9"/>
+<rect class="b1" x="625" y="66" width="110" height="44" rx="9"/>
+<line class="l" x1="150" y1="88" x2="175" y2="88" marker-end="url(#arr)"/>
+<line class="l" x1="300" y1="88" x2="325" y2="88" marker-end="url(#arr)"/>
+<line class="l" x1="450" y1="88" x2="475" y2="88" marker-end="url(#arr)"/>
+<line class="l" x1="600" y1="88" x2="625" y2="88" marker-end="url(#arr)"/>
+<text class="ts" x="87" y="79" text-anchor="middle" dominant-baseline="middle">容器 Namespace</text>
+<text class="ts" x="87" y="98" text-anchor="middle" dominant-baseline="middle">eth0</text>
+<text class="ts" x="237" y="79" text-anchor="middle" dominant-baseline="middle">veth pair</text>
+<text class="ts" x="237" y="98" text-anchor="middle" dominant-baseline="middle">虚拟网线</text>
+<text class="ts" x="387" y="79" text-anchor="middle" dominant-baseline="middle">网桥/路由</text>
+<text class="ts" x="387" y="98" text-anchor="middle" dominant-baseline="middle">二层转发</text>
+<text class="ts" x="537" y="79" text-anchor="middle" dominant-baseline="middle">iptables/NAT</text>
+<text class="ts" x="537" y="98" text-anchor="middle" dominant-baseline="middle">SNAT/DNAT</text>
+<text class="ts" x="680" y="79" text-anchor="middle" dominant-baseline="middle">外部网络</text>
+<text class="ts" x="680" y="98" text-anchor="middle" dominant-baseline="middle">公网/集群</text>
+<rect class="bg" x="20" y="178" width="720" height="24" rx="7"/>
+<text class="ts" x="380" y="190" text-anchor="middle" dominant-baseline="middle">veth · 网桥 · 路由 · NAT · conntrack</text>
+</svg>
+<figcaption>图 1：容器出网链路，每一步都对应一个 Namespace 边界</figcaption>
+</figure>
+
+## 二、veth 与网桥
+
+```bash
+ip link add veth0 type veth peer name veth1
+ip link set veth1 netns ns1
+ip link set veth0 master br0
+```
+
+veth 两端分别在宿主与容器的 Namespace；网桥把它们连成二层网络。
+
+## 三、出网与 DNAT
+
+容器访问公网常经过：veth → 网桥 → 宿主转发 → SNAT（MASQUERADE）。
+
+> [!CAUTION] conntrack 与 MASQUERADE
+> 大量短连接会占满 conntrack 表；容器 NAT 规则也要随生命周期清理。
+
+## 四、K8s 网络模型
+
+Kubernetes 要求：Pod 之间无需 NAT 即可通信。常见实现：
+
+- **Overlay（VXLAN）**：封装跨节点流量；
+- **路由方案（BGP/Calico）**：Underlay 直接路由；
+- **eBPF 方案**：绕过部分 iptables/kube-proxy 路径。
+
+Service 的 ClusterIP 仍要经 NAT 或 eBPF 负载均衡。
+
+## 例子：进容器命名空间抓包
+
+```bash
+PID=$(docker inspect -f '{{.State.Pid}}' mycontainer)
+nsenter -t $PID -n ip addr
+nsenter -t $PID -n tcpdump -i eth0 -nn port 80
+```
+
+在宿主与容器两侧同时抓包，能判断丢包发生在 veth 之前还是之后。
+
+## 深化：排查要从命名空间内开始
+
+- 在容器 netns 里看 ip addr/route，而不是只看宿主。
+- 检查 veth 两端是否 up、是否在正确网桥。
+- 抓包要指定正确的接口，宿主 eth0 与容器 eth0 看到的包不同。
+
+> [!TIP] MTU 仍重要
+> Overlay 封装后 Pod MTU 要小于宿主 MTU，否则大包不通。
+
+## 进阶：iptables 与 eBPF 路径
+
+传统 kube-proxy 用 iptables/IPVS 实现 Service 负载均衡，规则数量随 Service 增长，匹配成本上升。
+
+eBPF 方案（Cilium 等）在内核钩子里直接查 map，性能更好、连接 tracked 更灵活。但复杂度转移到内核版本、BPF 程序与可观测性上。选择时要评估团队能力与排障工具链。
+
+## 常见坑
+
+1. 只在宿主上排查容器网络
+2. veth 一端 down 却期待通信
+3. 忽略 conntrack 上限
+4. MTU 不随 Overlay 调整
+5. 以为 Service IP 是真实网卡地址
+
+## 自测题
+
+> [!QUESTION] Network Namespace 隔离了什么？
+> 网络接口、路由表、iptables 规则与协议栈状态；不同 Namespace 互不可见。
+
+> [!QUESTION] veth pair 的作用是什么？
+> 一对虚拟网线，两端可放在不同 Namespace，用于连接容器与宿主网络。
+
+> [!QUESTION] 容器访问公网通常经过什么路径？
+> veth → 网桥 → 宿主转发 → SNAT/MASQUERADE → 外部网络。
+
+> [!QUESTION] K8s 网络模型对 Pod 通信的要求是什么？
+> Pod 之间无需 NAT 即可通信；跨节点可用 Overlay、BGP 路由或 eBPF 实现。

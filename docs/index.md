@@ -1,7 +1,7 @@
 <div class="hero">
 <div class="eyebrow">Network Notes · 从协议到抓包</div>
 <h1>计算机网络，用现象理解协议</h1>
-<p>从分层模型和以太网出发，走完 IP、路由、TCP、HTTP、DNS、TLS，再到 NAT、抓包、性能测量与数据中心网络。每篇配协议图、数值例子、常见坑和自测题。</p>
+<p>从分层模型和以太网出发，走完 IP、BGP/OSPF、TCP、QUIC、HTTP、DNS、TLS，再到 NAT、抓包、eBPF、性能测量、容器网络与故障复盘。每篇配协议图、数值例子、常见坑和自测题。</p>
 <div class="hero-actions">
 <a class="btn btn-primary" href="#/overview/roadmap">从学习路线开始</a>
 <a class="btn btn-ghost" href="#/overview/layers">直接看分层地图</a>
@@ -41,7 +41,8 @@
 | **地址与连通性** | [IP 与子网](#/network/ip-subnet) → [路由与转发](#/network/routing) → [诊断命令](#/network/diagnostics) |
 | **连接为什么慢/断** | [TCP 状态机](#/transport/tcp-connection) → [可靠与拥塞](#/transport/tcp-control) → [抓包定位](#/perf/tcpdump) |
 | **Web 访问链路** | [DNS](#/application/dns) → [HTTP](#/application/http) → [HTTPS](#/application/https) → [WebSocket](#/application/websocket) |
-| **网络慢怎么量化** | [性能指标](#/perf/metrics) → [带宽时延积](#/perf/bdp) → [内核参数](#/advanced/tuning) |
+| **网络慢怎么量化** | [性能指标](#/perf/metrics) → [带宽时延积](#/perf/bdp) → [eBPF 观测](#/perf/ebpf) → [内核参数](#/advanced/tuning) |
+| **进阶专题** | [BGP](#/network/bgp) / [OSPF](#/network/ospf) → [QUIC](#/transport/quic) → [gRPC](#/application/grpc) → [故障复盘](#/advanced/incident) |
 | **安全与边界** | [NAT 与防火墙](#/security/nat-firewall) → [常见攻击](#/security/attacks) → [零信任与 VPN](#/security/vpn) |
 
 > [!TIP] 每章都做小实验

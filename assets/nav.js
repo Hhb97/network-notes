@@ -28,6 +28,11 @@ window.NAV = [
       { title: '协议与诊断', children: [
         { title: 'ICMP、ARP 与网络诊断', path: 'network/diagnostics' },
         { title: 'IPv6 与过渡技术', path: 'network/ipv6' }
+      ]},
+      { title: '路由进阶', children: [
+        { title: 'BGP 与自治系统', path: 'network/bgp' },
+        { title: 'OSPF 与链路状态路由', path: 'network/ospf' },
+        { title: 'Anycast、CDN 与 DNS 调度', path: 'network/anycast' }
       ]}
     ]
   },
@@ -41,6 +46,10 @@ window.NAV = [
       { title: '机制与编程', children: [
         { title: 'TCP 可靠传输、流量控制与拥塞控制', path: 'transport/tcp-control' },
         { title: 'Socket 编程与内核缓冲', path: 'transport/socket' }
+      ]},
+      { title: '新一代传输', children: [
+        { title: 'QUIC 与 HTTP/3', path: 'transport/quic' },
+        { title: 'MPTCP 与多路径传输', path: 'transport/multipath' }
       ]}
     ]
   },
@@ -52,8 +61,9 @@ window.NAV = [
         { title: 'HTTP/1.1 与 HTTP/2', path: 'application/http' },
         { title: 'HTTPS 与证书体系', path: 'application/https' }
       ]},
-      { title: '长连接', children: [
-        { title: 'WebSocket、长连接与推送', path: 'application/websocket' }
+      { title: '长连接与 RPC', children: [
+        { title: 'WebSocket、长连接与推送', path: 'application/websocket' },
+        { title: 'gRPC 与 HTTP/2 流控', path: 'application/grpc' }
       ]}
     ]
   },
@@ -63,7 +73,8 @@ window.NAV = [
       { title: '边界防护', children: [
         { title: 'NAT 与防火墙', path: 'security/nat-firewall' },
         { title: '常见网络攻击与防护', path: 'security/attacks' },
-        { title: '零信任与 VPN 基础', path: 'security/vpn' }
+        { title: '零信任与 VPN 基础', path: 'security/vpn' },
+        { title: '零信任架构落地', path: 'security/zero-trust-deep' }
       ]}
     ]
   },
@@ -74,6 +85,10 @@ window.NAV = [
         { title: '网络性能指标与测量', path: 'perf/metrics' },
         { title: '带宽时延积与缓冲膨胀', path: 'perf/bdp' },
         { title: '抓包与故障定位', path: 'perf/tcpdump' }
+      ]},
+      { title: '深度观测', children: [
+        { title: 'eBPF 与网络观测', path: 'perf/ebpf' },
+        { title: 'QoS 与队列调度', path: 'perf/qos' }
       ]}
     ]
   },
@@ -82,7 +97,10 @@ window.NAV = [
     children: [
       { title: '工程实践', children: [
         { title: '数据中心网络与 Overlay', path: 'advanced/datacenter' },
-        { title: '网络编程调优与内核参数', path: 'advanced/tuning' }
+        { title: '网络编程调优与内核参数', path: 'advanced/tuning' },
+        { title: 'SD-WAN 与分支组网', path: 'advanced/sdwan' },
+        { title: '网络命名空间与容器网络', path: 'advanced/namespace' },
+        { title: '网络故障案例与复盘方法', path: 'advanced/incident' }
       ]}
     ]
   }

@@ -4,16 +4,16 @@
 
 面向开发者与学生：用现象理解协议，每篇配协议图、数值例子、常见坑与自测题。纯静态，无构建步骤。
 
-共 **4 个顶部标签 / 8 个分类 / 24 篇**。
+共 **4 个顶部标签 / 8 个分类 / 36 篇**。
 
 ## 目录
 
 | 顶部标签 | 分类（篇数） | 解决什么 |
 | --- | --- | --- |
 | **入门与链路** | 从这里开始（2）、链路与物理层（2） | 学习路线、分层模型、信号编码、以太网与交换 |
-| **网络与路由** | 网络层（4） | IP 子网、路由转发、ARP/ICMP 诊断、IPv6 与过渡 |
-| **传输与应用** | 传输层（4）、应用层（4） | UDP、TCP 状态机与拥塞控制、Socket、DNS、HTTP、HTTPS、WebSocket |
-| **安全与工程** | 网络安全（3）、性能与排障（3）、深入与工程（2） | NAT/防火墙、攻击防护、VPN、指标、BDP、抓包、数据中心网络、内核参数 |
+| **网络与路由** | 网络层（7） | IP 子网、路由转发、ARP/ICMP 诊断、IPv6、BGP、OSPF、Anycast |
+| **传输与应用** | 传输层（6）、应用层（5） | UDP、TCP、Socket、QUIC、MPTCP、DNS、HTTP、HTTPS、WebSocket、gRPC |
+| **安全与工程** | 网络安全（4）、性能与排障（5）、深入与工程（5） | NAT、攻击、VPN、零信任、指标、BDP、抓包、eBPF、QoS、数据中心、容器网络、故障复盘 |
 
 每篇包含：front matter、核心要点、协议图或时序图、对比表格、**可照着做的「例子」**、**页专属的「深化」与「进阶」**、常见坑、页尾自测题。自测题支持掌握度跟踪，按 1 / 3 / 7 / 14 / 30 天复习，进度只存本地。
 
@@ -26,6 +26,9 @@ python tools/gen_transport.py          # 传输层
 python tools/gen_application.py        # 应用层
 python tools/gen_security_perf.py      # 安全 + 性能
 python tools/gen_advanced.py           # 深入与工程
+python tools/gen_extra_network.py      # BGP / OSPF / Anycast / SD-WAN
+python tools/gen_extra_transport.py    # QUIC / MPTCP / gRPC / 零信任
+python tools/gen_extra_perf.py         # eBPF / QoS / 容器网络 / 故障复盘
 python tools/build_index.py            # 搜索索引
 python tools/check.py                  # 内容校验
 python tools/svgcheck.py               # SVG 排版检查
