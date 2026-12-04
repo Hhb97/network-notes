@@ -1,0 +1,128 @@
+---
+level: 基础
+tags: [学习路线, 工具, ping, traceroute, Wireshark]
+summary: 计算机网络学习路线与工具箱：先建立分层模型，再用 ping、traceroute、ss、tcpdump 和 Wireshark 把协议变成可见现象。
+---
+
+# 学习路线与工具准备
+
+> [!ABSTRACT] 一句话版本
+> - 学网络最有效的方式是「先看现象，再读协议」：抓一个包，比背十遍首部字段有用。
+> - 路线按分层走：链路 → 网络 → 传输 → 应用 → 安全与排障，每层都配一个可观察的实验。
+> - 常用工具分为三类：连通性（ping/traceroute）、状态（ss/ip）、抓包（tcpdump/Wireshark）。
+
+## 一、五个阶段
+
+| 阶段 | 主题 | 实验 |
+| --- | --- | --- |
+| ① 链路 | 以太网、MAC、交换 | `arp -a` 看邻居表 |
+| ② 网络 | IP、子网、路由 | `ip route` 看路由表 |
+| ③ 传输 | TCP/UDP、状态机 | `ss -tanp` 看连接状态 |
+| ④ 应用 | DNS、HTTP、TLS | `dig` + `curl -v` |
+| ⑤ 工程 | 抓包、性能、安全 | `tcpdump` + Wireshark |
+
+<figure class="fig">
+<svg viewBox="0 0 760 210" class="dg" role="img" aria-label="图 1：五个阶段，每阶段都配一个可观察实验">
+<text class="ts" x="380" y="24" text-anchor="middle">先观察现象，再解释协议</text>
+<rect class="b1" x="25" y="64" width="135" height="46" rx="9"/>
+<rect class="b2" x="185" y="64" width="135" height="46" rx="9"/>
+<rect class="b3" x="345" y="64" width="135" height="46" rx="9"/>
+<rect class="b5" x="505" y="64" width="110" height="46" rx="9"/>
+<rect class="b1" x="640" y="64" width="95" height="46" rx="9"/>
+<line class="l" x1="160" y1="87" x2="185" y2="87" marker-end="url(#arr)"/>
+<line class="l" x1="320" y1="87" x2="345" y2="87" marker-end="url(#arr)"/>
+<line class="l" x1="480" y1="87" x2="505" y2="87" marker-end="url(#arr)"/>
+<line class="l" x1="615" y1="87" x2="640" y2="87" marker-end="url(#arr)"/>
+<text class="ts" x="92" y="78" text-anchor="middle" dominant-baseline="middle">① 链路</text>
+<text class="ts" x="92" y="97" text-anchor="middle" dominant-baseline="middle">MAC / 交换</text>
+<text class="ts" x="252" y="78" text-anchor="middle" dominant-baseline="middle">② 网络</text>
+<text class="ts" x="252" y="97" text-anchor="middle" dominant-baseline="middle">IP / 路由</text>
+<text class="ts" x="412" y="78" text-anchor="middle" dominant-baseline="middle">③ 传输</text>
+<text class="ts" x="412" y="97" text-anchor="middle" dominant-baseline="middle">TCP / UDP</text>
+<text class="ts" x="560" y="78" text-anchor="middle" dominant-baseline="middle">④ 应用</text>
+<text class="ts" x="560" y="97" text-anchor="middle" dominant-baseline="middle">DNS / HTTP</text>
+<text class="ts" x="687" y="78" text-anchor="middle" dominant-baseline="middle">⑤ 工程</text>
+<text class="ts" x="687" y="97" text-anchor="middle" dominant-baseline="middle">抓包 / 安全</text>
+<rect class="bg" x="20" y="178" width="720" height="24" rx="7"/>
+<text class="ts" x="380" y="190" text-anchor="middle" dominant-baseline="middle">连通性 · 状态 · 抓包，三类工具缺一不可</text>
+</svg>
+<figcaption>图 1：五个阶段，每阶段都配一个可观察实验</figcaption>
+</figure>
+
+## 二、工具箱
+
+- **连通性**：`ping`（ICMP）、`traceroute`（TTL 递增）；
+- **地址与路由**：`ip addr`、`ip route`、`arp -a`；
+- **连接状态**：`ss -tanp`（比 netstat 快）；
+- **抓包**：`tcpdump -i any -nn` 或 Wireshark 图形界面。
+
+> [!TIP] 先学过滤器
+> `tcpdump host 1.1.1.1 and port 53` 比在全量包里翻找高效得多。
+
+## 三、学习顺序建议
+
+不要从 OSI 七层的背诵开始。先回答三个实际问题：
+
+1. 数据怎么从一台机器到另一台（链路 + IP）；
+2. 两条连接怎么互不干扰（端口 + TCP）；
+3. 为什么有时慢、有时断（拥塞、超时、NAT）。
+
+带着问题回头看分层，模型自然就记住了。
+
+## 例子：一次最小实验
+
+```bash
+# 1. 看默认路由与本机地址
+ip route | head -5
+ip addr show
+
+# 2. 解析一个域名
+dig example.com +short
+
+# 3. 看一次 TCP 连接的状态
+curl -sv https://example.com 2>&1 | grep -E "Connected|SSL|HTTP/"
+
+# 4. 抓 DNS 包
+sudo tcpdump -i any -nn port 53 -c 5
+```
+
+## 深化：把每条命令的输出存成笔记
+
+- 把 `ip route`、`ss -tanp`、一次抓包结果贴进笔记，复习时比文字描述直观。
+- 抓包时先记时间点和过滤条件，否则事后无法复现。
+- 实验环境用容器或虚拟机，避免在自己主力机上乱改网络配置。
+
+> [!TIP] 工具不是目的
+> 能解释 `ping` 通但 HTTP 打不开的原因，才算真正理解分层。
+
+## 进阶：分层模型的局限
+
+OSI 七层是教学模型，真实协议栈并不严格分层：
+
+- HTTP/2 的帧层与 TLS 状态机交织；
+- TCP 的拥塞控制依赖 IP 层的 ECN 标记；
+- NAT 让传输层与网络层边界模糊。
+
+把分层当**定位问题的方法**，而不是物理事实。遇到跨层现象时，以实际抓包为准。
+
+## 常见坑
+
+1. 只会背 OSI 七层名
+2. 在主力机上随意改路由表
+3. 抓包不设过滤条件直接淹没
+4. 不记录实验时间与环境
+5. 只看教程不做实验
+
+## 自测题
+
+> [!QUESTION] 学习计算机网络推荐的顺序是什么？
+> 链路 → 网络 → 传输 → 应用 → 安全与排障；每阶段配一个可观察实验。
+
+> [!QUESTION] 常用网络工具分哪三类？
+> 连通性（ping/traceroute）、状态（ip/ss/arp）、抓包（tcpdump/Wireshark）。
+
+> [!QUESTION] 为什么建议先抓包再读协议？
+> 真实包里的字段、顺序与时序比静态定义更容易理解，也更容易记住。
+
+> [!QUESTION] 做网络实验要注意什么？
+> 在隔离环境（容器/虚拟机）进行，记录时间点、过滤条件和环境，便于复现。
