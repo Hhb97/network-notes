@@ -2,6 +2,110 @@
 """生成「网络层」4 篇。"""
 from pagegen import write, fig
 
+# 页内第二张图：手写 SVG（pagegen.fig 只支持单行方块流程图）。
+# 注意 <figure> 内部不能有空行，check.py 会校验。
+FIG_SUBNET = '''<figure class="fig">
+<svg viewBox="0 0 760 250" class="dg" role="img" aria-label="图 2：把 /24 切成四个 /26，前两位变成网络位">
+<text class="th" x="380" y="34" text-anchor="middle">192.168.10.0/24 切成 4 个 /26</text>
+<text class="ta" x="250" y="74" text-anchor="middle">新增网络位</text>
+<text class="ts" x="345" y="74" text-anchor="middle">主机位</text>
+<rect class="b3" x="220" y="84" width="60" height="28" rx="7"/>
+<text class="tm" x="250" y="98" text-anchor="middle" dominant-baseline="middle">00</text>
+<rect class="b1" x="285" y="84" width="120" height="28" rx="7"/>
+<text class="tm" x="345" y="98" text-anchor="middle" dominant-baseline="middle">000000</text>
+<text class="ts" x="210" y="98" text-anchor="end" dominant-baseline="middle">子网 1</text>
+<text class="ts" x="420" y="98" dominant-baseline="middle">192.168.10.0/26 → .1 ~ .62</text>
+<rect class="b3" x="220" y="118" width="60" height="28" rx="7"/>
+<text class="tm" x="250" y="132" text-anchor="middle" dominant-baseline="middle">01</text>
+<rect class="b1" x="285" y="118" width="120" height="28" rx="7"/>
+<text class="tm" x="345" y="132" text-anchor="middle" dominant-baseline="middle">000000</text>
+<text class="ts" x="210" y="132" text-anchor="end" dominant-baseline="middle">子网 2</text>
+<text class="ts" x="420" y="132" dominant-baseline="middle">192.168.10.64/26 → .65 ~ .126</text>
+<rect class="b3" x="220" y="152" width="60" height="28" rx="7"/>
+<text class="tm" x="250" y="166" text-anchor="middle" dominant-baseline="middle">10</text>
+<rect class="b1" x="285" y="152" width="120" height="28" rx="7"/>
+<text class="tm" x="345" y="166" text-anchor="middle" dominant-baseline="middle">000000</text>
+<text class="ts" x="210" y="166" text-anchor="end" dominant-baseline="middle">子网 3</text>
+<text class="ts" x="420" y="166" dominant-baseline="middle">192.168.10.128/26 → .129 ~ .190</text>
+<rect class="b3" x="220" y="186" width="60" height="28" rx="7"/>
+<text class="tm" x="250" y="200" text-anchor="middle" dominant-baseline="middle">11</text>
+<rect class="b1" x="285" y="186" width="120" height="28" rx="7"/>
+<text class="tm" x="345" y="200" text-anchor="middle" dominant-baseline="middle">000000</text>
+<text class="ts" x="210" y="200" text-anchor="end" dominant-baseline="middle">子网 4</text>
+<text class="ts" x="420" y="200" dominant-baseline="middle">192.168.10.192/26 → .193 ~ .254</text>
+<rect class="bg" x="40" y="216" width="680" height="28" rx="9"/>
+<text class="ts" x="380" y="230" text-anchor="middle" dominant-baseline="middle">借 2 位做网络位，剩 6 位做主机位：2^6 - 2 = 62 个可用地址</text>
+</svg>
+<figcaption>图 2：子网划分就是从主机位里借几位当网络位</figcaption>
+</figure>'''
+
+FIG_LPM = '''<figure class="fig">
+<svg viewBox="0 0 760 250" class="dg" role="img" aria-label="图 2：三条路由都匹配目的地址，最长前缀的那条胜出">
+<text class="th" x="380" y="34" text-anchor="middle">目的地址 10.1.2.3 命中哪一条？</text>
+<rect class="b" x="60" y="60" width="300" height="34" rx="8"/>
+<text class="tm" x="210" y="77" text-anchor="middle" dominant-baseline="middle">0.0.0.0/0 → 网关 A</text>
+<text class="ts" x="380" y="77" dominant-baseline="middle">匹配，但前缀最短</text>
+<rect class="b" x="60" y="102" width="300" height="34" rx="8"/>
+<text class="tm" x="210" y="119" text-anchor="middle" dominant-baseline="middle">10.0.0.0/8 → 网关 B</text>
+<text class="ts" x="380" y="119" dominant-baseline="middle">匹配，前缀 8</text>
+<rect class="b2" x="60" y="144" width="300" height="34" rx="8"/>
+<text class="tm" x="210" y="161" text-anchor="middle" dominant-baseline="middle">10.1.0.0/16 → 网关 C</text>
+<text class="ta" x="380" y="161" dominant-baseline="middle">匹配，前缀 16 ← 选它</text>
+<rect class="bg" x="40" y="188" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="206" text-anchor="middle" dominant-baseline="middle">三条都匹配，但路由表永远选前缀最长的那条</text>
+<text class="ts" x="380" y="226" text-anchor="middle" dominant-baseline="middle">所以加一条更具体的路由，就能覆盖默认路由</text>
+</svg>
+<figcaption>图 2：最长前缀匹配——"更具体"永远赢过"更通用"</figcaption>
+</figure>'''
+
+FIG_TRACEROUTE = '''<figure class="fig">
+<svg viewBox="0 0 760 260" class="dg" role="img" aria-label="图 2：traceroute 递增 TTL，让每一跳分别回 Time Exceeded">
+<text class="th" x="380" y="34" text-anchor="middle">traceroute：靠 TTL 归零换取每跳身份</text>
+<rect class="b1" x="30" y="70" width="110" height="40" rx="9"/>
+<text class="ts" x="85" y="90" text-anchor="middle" dominant-baseline="middle">本机</text>
+<line class="l" x1="140" y1="90" x2="180" y2="90" marker-end="url(#arr)"/>
+<rect class="b2" x="180" y="70" width="110" height="40" rx="9"/>
+<text class="ts" x="235" y="90" text-anchor="middle" dominant-baseline="middle">R1</text>
+<line class="l" x1="290" y1="90" x2="330" y2="90" marker-end="url(#arr)"/>
+<rect class="b2" x="330" y="70" width="110" height="40" rx="9"/>
+<text class="ts" x="385" y="90" text-anchor="middle" dominant-baseline="middle">R2</text>
+<line class="l" x1="440" y1="90" x2="480" y2="90" marker-end="url(#arr)"/>
+<rect class="b2" x="480" y="70" width="110" height="40" rx="9"/>
+<text class="ts" x="535" y="90" text-anchor="middle" dominant-baseline="middle">R3</text>
+<line class="l" x1="590" y1="90" x2="630" y2="90" marker-end="url(#arr)"/>
+<rect class="b3" x="630" y="70" width="105" height="40" rx="9"/>
+<text class="ts" x="682" y="90" text-anchor="middle" dominant-baseline="middle">目标</text>
+<text class="tm" x="40" y="146" dominant-baseline="middle">TTL=1</text>
+<line class="la" x1="95" y1="146" x2="235" y2="146" marker-end="url(#arr-a)"/>
+<text class="ts" x="245" y="146" dominant-baseline="middle">R1 回 Time Exceeded</text>
+<text class="tm" x="40" y="176" dominant-baseline="middle">TTL=2</text>
+<line class="la" x1="95" y1="176" x2="385" y2="176" marker-end="url(#arr-a)"/>
+<text class="ts" x="395" y="176" dominant-baseline="middle">R2 回 Time Exceeded</text>
+<text class="tm" x="40" y="206" dominant-baseline="middle">TTL=3</text>
+<line class="la" x1="95" y1="206" x2="535" y2="206" marker-end="url(#arr-a)"/>
+<text class="ts" x="545" y="206" dominant-baseline="middle">R3 回 Time Exceeded</text>
+<rect class="bg" x="30" y="222" width="705" height="30" rx="9"/>
+<text class="ts" x="380" y="237" text-anchor="middle" dominant-baseline="middle">中间设备不回 ICMP 或被限速，就显示 * —— 不代表链路故障</text>
+</svg>
+<figcaption>图 2：每一跳的身份，是用一个"注定失败"的包换来的</figcaption>
+</figure>'''
+
+FIG_IPV6_ADDR = '''<figure class="fig">
+<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 2：IPv6 地址的两步压缩，去前导零与合并连续全零段">
+<text class="th" x="380" y="34" text-anchor="middle">IPv6 地址压缩：:: 只能用一次</text>
+<text class="ts" x="40" y="70" dominant-baseline="middle">完整</text>
+<text class="tm" x="130" y="70" dominant-baseline="middle">2001:0db8:85a3:0000:0000:8a2e:0370:7334</text>
+<text class="ts" x="40" y="104" dominant-baseline="middle">去前导 0</text>
+<text class="tm" x="130" y="104" dominant-baseline="middle">2001:db8:85a3:0:0:8a2e:370:7334</text>
+<text class="ts" x="40" y="138" dominant-baseline="middle">压缩连续 0</text>
+<text class="ta" x="130" y="138" dominant-baseline="middle">2001:db8:85a3::8a2e:370:7334</text>
+<rect class="bg" x="40" y="156" width="680" height="56" rx="9"/>
+<text class="ts" x="380" y="176" text-anchor="middle" dominant-baseline="middle">每段前导 0 可省；一段或多段连续的全 0 可用 :: 代替一次</text>
+<text class="ts" x="380" y="198" text-anchor="middle" dominant-baseline="middle">用两次 :: 会让地址有歧义，解析器无法确定每个 :: 代表几段</text>
+</svg>
+<figcaption>图 2：两步压缩，但 :: 全地址只能出现一次</figcaption>
+</figure>'''
+
 write(
  'network/ip-subnet','基础',['IP','子网划分','CIDR','掩码','VLSM'],
  'IP 地址、CIDR 与子网划分：从掩码算网络号、广播地址和可用主机数，理解为什么地址规划影响路由表规模。',
@@ -25,6 +129,9 @@ write(
   ('## 三、子网划分例子',
    '把 `192.168.10.0/24` 分成 4 个 /26：\n\n'
    '```text\n192.168.10.0/26   范围 .1 - .62    广播 .63\n192.168.10.64/26  范围 .65 - .126  广播 .127\n192.168.10.128/26 范围 .129 - .190 广播 .191\n192.168.10.192/26 范围 .193 - .254 广播 .255\n```\n\n'
+   + FIG_SUBNET + '\n\n'
+   '看二进制就很清楚：`/24` 的最后一段原本 8 位全是主机位，切成 `/26` 相当于**从主机位里借 2 位当网络位**，'
+   '2 位能表示 4 个子网，剩下 6 位做主机位，每个子网 `2^6 - 2 = 62` 个可用地址。\n\n'
    '> [!TIP] 别把网络号或广播地址配给主机\n> 这是最常被忽略的低级错误，会导致部分设备无法通信。'),
   ('## 四、私有地址与 NAT',
    'RFC 1918 私有段：`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`。\n\n'
@@ -77,7 +184,11 @@ write(
  [
   ('## 一、查路由表',
    '```bash\nip route show\n# 默认路由\ndefault via 192.168.1.1 dev eth0\n# 直连路由\n192.168.1.0/24 dev eth0 proto kernel scope link\n```\n\n'
-   '查找顺序：先最长前缀匹配；相同前缀再比较管理距离与度量值。'),
+   '查找顺序：先最长前缀匹配；相同前缀再比较管理距离与度量值。\n\n'
+   + FIG_LPM + '\n\n'
+   '**最长前缀匹配**意味着路由表里的条目不是互斥的——一个目的地址通常会同时匹配好几条，谁更具体谁赢。'
+   '这条规则有个很实用的推论：想让某个网段走特殊路径，不必去动默认路由，'
+   '加一条更长前缀的条目就能覆盖它。'),
   ('## 二、路由从哪里来',
    '| 来源 | 特点 |\n| --- | --- |\n'
    '| 直连 | 接口 up 自动生成 |\n'
@@ -91,9 +202,20 @@ write(
    '3. 封装以太网帧发出；\n'
    '4. 每跳重复，TTL 递减。\n\n'
    '注意：MAC 地址每跳都会变，IP 源/目的地址默认不变。'),
-  ('## 四、回程路由',
-   ' ping 通不代表服务可用：TCP 三次握手要求双向可达。\n\n'
-   '常见错误：服务端有到客户端的路由，但客户端回包走了另一条路径被防火墙丢弃（非对称路由）。'),
+  ('## 四、回程路由与非对称路径',
+   '**"有路由"只保证包能过去，不保证能回来。** TCP 三次握手需要双向可达，所以单向路由的典型现象是：'
+   '`ping` 通（ICMP 可能走了另一条路）、但 `telnet`/`curl` 卡住直到超时。\n\n'
+   '更隐蔽的是**非对称路由**——去程和回程走不同路径，本身在纯路由环境下是合法的，'
+   '但只要路径上有**状态防火墙**或 NAT 就会断：\n\n'
+   '```text\n'
+   '客户端 → 路径 A → 防火墙 A（记录了连接状态）→ 服务端\n'
+   '服务端 → 路径 B → 防火墙 B（没见过这条连接）→ 直接丢弃\n'
+   '```\n\n'
+   '防火墙 B 看到一个"凭空出现的 SYN-ACK"，按状态表判定非法而丢弃。现象是连接建不起来，'
+   '两端的路由表却都挑不出毛病。\n\n'
+   '> [!TIP] 怀疑非对称路由时怎么确认\n'
+   '> 在两端同时抓包：如果客户端发出了 SYN、服务端也收到了并回了 SYN-ACK，'
+   '但客户端始终收不到，基本就是回程被丢了。再用 `ip route get <客户端IP>` 在服务端看回程选的哪条路。'),
  ],
  fig([(25,68,135,46,'目的 IP','查路由表','b1'),(185,68,135,46,'最长前缀','选条目','b2'),
       (345,68,135,46,'下一跳','解析 ARP','b3'),(505,68,100,46,'封装帧','改 MAC','b5'),
@@ -165,8 +287,13 @@ write(
    '6. `nc -vz host port`：传输层是否通；\n'
    '7. `curl -v`：应用协议是否正常。'),
   ('## 四、traceroute 的局限',
-   'traceroute 通过递增 TTL 让每跳回 ICMP Time Exceeded。但中间设备可能不回 ICMP 或限速，所以出现 `*` 不一定代表故障。\n\n'
-   '另外，回包路径可能与去程不同，延迟值只能作为参考。'),
+   'traceroute 通过递增 TTL 让每跳回 ICMP Time Exceeded——**每个探测包都是故意让它死在路上的**，'
+   '死亡地点就是那一跳的身份。\n\n'
+   + FIG_TRACEROUTE + '\n\n'
+   '两个必须知道的局限：\n\n'
+   '- **出现 `*` 不代表故障**。中间设备可能配置为不回 ICMP，或对 ICMP 限速。只要最终跳可达，中间丢星通常无害；\n'
+   '- **延迟值只能参考**。回包路径可能与去程不同，而且路由器处理 ICMP 的优先级低于正常转发，'
+   '某一跳延迟高不代表它真的慢——要看的是**从这一跳起，后面所有跳是不是都变高了**。'),
  ],
  fig([(25,66,125,44,'ARP','IP→MAC','b1'),(175,66,125,44,'ping','ICMP Echo','b2'),
       (325,66,125,44,'路由','ip route','b3'),(475,66,125,44,'端口','nc -vz','b5'),
@@ -226,14 +353,28 @@ write(
    '| 组播 | `ff00::/8` | 一对多 |\n\n'
    'IPv6 没有广播地址，用组播替代。'),
   ('## 二、地址写法',
-   '```text\n完整：  2001:0db8:85a3:0000:0000:8a2e:0370:7334\n压缩：  2001:db8:85a3::8a2e:370:7334\n```\n\n'
-   '规则：每段前导 0 可省；连续全 0 段可用 `::` 代替一次。'),
+   FIG_IPV6_ADDR + '\n\n'
+   '规则只有两条：每段的**前导 0 可省**；**一段或多段连续的全 0 可用 `::` 代替，但整个地址只能用一次**。\n\n'
+   '为什么只能用一次：`::` 代表「若干段 0」，到底几段要靠「总共 8 段」倒推。'
+   '出现两次就无法确定每个 `::` 各代表几段，地址有歧义。'),
   ('## 三、NDP 与自动配置',
    'NDP（Neighbor Discovery Protocol）用 ICMPv6 实现：\n\n'
    '- 路由器通告（RA）：下发前缀与默认网关；\n'
    '- 邻居请求/通告：解析链路层地址（替代 ARP）；\n'
    '- 重复地址检测（DAD）：确认地址未被占用。\n\n'
-   'SLAAC 让主机根据 RA 自动生成全球地址，无需 DHCP。'),
+   'SLAAC 让主机根据 RA 下发的前缀自行拼出全球地址，无需 DHCP 服务器。\n\n'
+   '**关键区别**：IPv4 里 ARP 是独立的二层协议，防火墙管不着；IPv6 把邻居发现建在 **ICMPv6** 上，'
+   '于是它变成了**防火墙能过滤的东西**。一刀切禁掉 ICMPv6，后果不是"少了 ping"，'
+   '而是**地址解析直接失效、整个网络不通**。\n\n'
+   '```bash\n'
+   '# 看邻居表（相当于 IPv4 的 arp -a）\n'
+   'ip -6 neigh show\n'
+   '# 看收到的路由器通告\n'
+   'rdisc6 eth0\n'
+   '```\n\n'
+   '> [!CAUTION] ICMPv6 必须放行的几类\n'
+   '> 邻居请求/通告（135/136）、路由器请求/通告（133/134）、Packet Too Big（2，PMTUD 依赖它）。'
+   '把这几类当成"基础设施流量"，不能按 IPv4 的 ICMP 习惯处理。'),
   ('## 四、过渡技术',
    '- **双栈**：同时跑 IPv4 与 IPv6，最常见；\n'
    '- **隧道**：把 IPv6 包封装在 IPv4 中穿过旧网络；\n'

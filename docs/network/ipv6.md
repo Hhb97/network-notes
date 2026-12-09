@@ -52,12 +52,25 @@ IPv6 没有广播地址，用组播替代。
 
 ## 二、地址写法
 
-```text
-完整：  2001:0db8:85a3:0000:0000:8a2e:0370:7334
-压缩：  2001:db8:85a3::8a2e:370:7334
-```
+<figure class="fig">
+<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 2：IPv6 地址的两步压缩，去前导零与合并连续全零段">
+<text class="th" x="380" y="34" text-anchor="middle">IPv6 地址压缩：:: 只能用一次</text>
+<text class="ts" x="40" y="70" dominant-baseline="middle">完整</text>
+<text class="tm" x="130" y="70" dominant-baseline="middle">2001:0db8:85a3:0000:0000:8a2e:0370:7334</text>
+<text class="ts" x="40" y="104" dominant-baseline="middle">去前导 0</text>
+<text class="tm" x="130" y="104" dominant-baseline="middle">2001:db8:85a3:0:0:8a2e:370:7334</text>
+<text class="ts" x="40" y="138" dominant-baseline="middle">压缩连续 0</text>
+<text class="ta" x="130" y="138" dominant-baseline="middle">2001:db8:85a3::8a2e:370:7334</text>
+<rect class="bg" x="40" y="156" width="680" height="56" rx="9"/>
+<text class="ts" x="380" y="176" text-anchor="middle" dominant-baseline="middle">每段前导 0 可省；一段或多段连续的全 0 可用 :: 代替一次</text>
+<text class="ts" x="380" y="198" text-anchor="middle" dominant-baseline="middle">用两次 :: 会让地址有歧义，解析器无法确定每个 :: 代表几段</text>
+</svg>
+<figcaption>图 2：两步压缩，但 :: 全地址只能出现一次</figcaption>
+</figure>
 
-规则：每段前导 0 可省；连续全 0 段可用 `::` 代替一次。
+规则只有两条：每段的**前导 0 可省**；**一段或多段连续的全 0 可用 `::` 代替，但整个地址只能用一次**。
+
+为什么只能用一次：`::` 代表「若干段 0」，到底几段要靠「总共 8 段」倒推。出现两次就无法确定每个 `::` 各代表几段，地址有歧义。
 
 ## 三、NDP 与自动配置
 
@@ -67,7 +80,19 @@ NDP（Neighbor Discovery Protocol）用 ICMPv6 实现：
 - 邻居请求/通告：解析链路层地址（替代 ARP）；
 - 重复地址检测（DAD）：确认地址未被占用。
 
-SLAAC 让主机根据 RA 自动生成全球地址，无需 DHCP。
+SLAAC 让主机根据 RA 下发的前缀自行拼出全球地址，无需 DHCP 服务器。
+
+**关键区别**：IPv4 里 ARP 是独立的二层协议，防火墙管不着；IPv6 把邻居发现建在 **ICMPv6** 上，于是它变成了**防火墙能过滤的东西**。一刀切禁掉 ICMPv6，后果不是"少了 ping"，而是**地址解析直接失效、整个网络不通**。
+
+```bash
+# 看邻居表（相当于 IPv4 的 arp -a）
+ip -6 neigh show
+# 看收到的路由器通告
+rdisc6 eth0
+```
+
+> [!CAUTION] ICMPv6 必须放行的几类
+> 邻居请求/通告（135/136）、路由器请求/通告（133/134）、Packet Too Big（2，PMTUD 依赖它）。把这几类当成"基础设施流量"，不能按 IPv4 的 ICMP 习惯处理。
 
 ## 四、过渡技术
 

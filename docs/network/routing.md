@@ -24,6 +24,27 @@ default via 192.168.1.1 dev eth0
 查找顺序：先最长前缀匹配；相同前缀再比较管理距离与度量值。
 
 <figure class="fig">
+<svg viewBox="0 0 760 250" class="dg" role="img" aria-label="图 2：三条路由都匹配目的地址，最长前缀的那条胜出">
+<text class="th" x="380" y="34" text-anchor="middle">目的地址 10.1.2.3 命中哪一条？</text>
+<rect class="b" x="60" y="60" width="300" height="34" rx="8"/>
+<text class="tm" x="210" y="77" text-anchor="middle" dominant-baseline="middle">0.0.0.0/0 → 网关 A</text>
+<text class="ts" x="380" y="77" dominant-baseline="middle">匹配，但前缀最短</text>
+<rect class="b" x="60" y="102" width="300" height="34" rx="8"/>
+<text class="tm" x="210" y="119" text-anchor="middle" dominant-baseline="middle">10.0.0.0/8 → 网关 B</text>
+<text class="ts" x="380" y="119" dominant-baseline="middle">匹配，前缀 8</text>
+<rect class="b2" x="60" y="144" width="300" height="34" rx="8"/>
+<text class="tm" x="210" y="161" text-anchor="middle" dominant-baseline="middle">10.1.0.0/16 → 网关 C</text>
+<text class="ta" x="380" y="161" dominant-baseline="middle">匹配，前缀 16 ← 选它</text>
+<rect class="bg" x="40" y="188" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="206" text-anchor="middle" dominant-baseline="middle">三条都匹配，但路由表永远选前缀最长的那条</text>
+<text class="ts" x="380" y="226" text-anchor="middle" dominant-baseline="middle">所以加一条更具体的路由，就能覆盖默认路由</text>
+</svg>
+<figcaption>图 2：最长前缀匹配——"更具体"永远赢过"更通用"</figcaption>
+</figure>
+
+**最长前缀匹配**意味着路由表里的条目不是互斥的——一个目的地址通常会同时匹配好几条，谁更具体谁赢。这条规则有个很实用的推论：想让某个网段走特殊路径，不必去动默认路由，加一条更长前缀的条目就能覆盖它。
+
+<figure class="fig">
 <svg viewBox="0 0 760 210" class="dg" role="img" aria-label="图 1：转发决策链路，IP 不变而 MAC 每跳更新">
 <text class="ts" x="380" y="24" text-anchor="middle">有去路还要有回路</text>
 <rect class="b1" x="25" y="68" width="135" height="46" rx="9"/>
@@ -73,11 +94,21 @@ default via 192.168.1.1 dev eth0
 
 注意：MAC 地址每跳都会变，IP 源/目的地址默认不变。
 
-## 四、回程路由
+## 四、回程路由与非对称路径
 
-ping 通不代表服务可用：TCP 三次握手要求双向可达。
+**"有路由"只保证包能过去，不保证能回来。** TCP 三次握手需要双向可达，所以单向路由的典型现象是：`ping` 通（ICMP 可能走了另一条路）、但 `telnet`/`curl` 卡住直到超时。
 
-常见错误：服务端有到客户端的路由，但客户端回包走了另一条路径被防火墙丢弃（非对称路由）。
+更隐蔽的是**非对称路由**——去程和回程走不同路径，本身在纯路由环境下是合法的，但只要路径上有**状态防火墙**或 NAT 就会断：
+
+```text
+客户端 → 路径 A → 防火墙 A（记录了连接状态）→ 服务端
+服务端 → 路径 B → 防火墙 B（没见过这条连接）→ 直接丢弃
+```
+
+防火墙 B 看到一个"凭空出现的 SYN-ACK"，按状态表判定非法而丢弃。现象是连接建不起来，两端的路由表却都挑不出毛病。
+
+> [!TIP] 怀疑非对称路由时怎么确认
+> 在两端同时抓包：如果客户端发出了 SYN、服务端也收到了并回了 SYN-ACK，但客户端始终收不到，基本就是回程被丢了。再用 `ip route get <客户端IP>` 在服务端看回程选的哪条路。
 
 ## 例子：查看实际选路
 

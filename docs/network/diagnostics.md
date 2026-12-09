@@ -74,9 +74,44 @@ ip neigh show
 
 ## 四、traceroute 的局限
 
-traceroute 通过递增 TTL 让每跳回 ICMP Time Exceeded。但中间设备可能不回 ICMP 或限速，所以出现 `*` 不一定代表故障。
+traceroute 通过递增 TTL 让每跳回 ICMP Time Exceeded——**每个探测包都是故意让它死在路上的**，死亡地点就是那一跳的身份。
 
-另外，回包路径可能与去程不同，延迟值只能作为参考。
+<figure class="fig">
+<svg viewBox="0 0 760 260" class="dg" role="img" aria-label="图 2：traceroute 递增 TTL，让每一跳分别回 Time Exceeded">
+<text class="th" x="380" y="34" text-anchor="middle">traceroute：靠 TTL 归零换取每跳身份</text>
+<rect class="b1" x="30" y="70" width="110" height="40" rx="9"/>
+<text class="ts" x="85" y="90" text-anchor="middle" dominant-baseline="middle">本机</text>
+<line class="l" x1="140" y1="90" x2="180" y2="90" marker-end="url(#arr)"/>
+<rect class="b2" x="180" y="70" width="110" height="40" rx="9"/>
+<text class="ts" x="235" y="90" text-anchor="middle" dominant-baseline="middle">R1</text>
+<line class="l" x1="290" y1="90" x2="330" y2="90" marker-end="url(#arr)"/>
+<rect class="b2" x="330" y="70" width="110" height="40" rx="9"/>
+<text class="ts" x="385" y="90" text-anchor="middle" dominant-baseline="middle">R2</text>
+<line class="l" x1="440" y1="90" x2="480" y2="90" marker-end="url(#arr)"/>
+<rect class="b2" x="480" y="70" width="110" height="40" rx="9"/>
+<text class="ts" x="535" y="90" text-anchor="middle" dominant-baseline="middle">R3</text>
+<line class="l" x1="590" y1="90" x2="630" y2="90" marker-end="url(#arr)"/>
+<rect class="b3" x="630" y="70" width="105" height="40" rx="9"/>
+<text class="ts" x="682" y="90" text-anchor="middle" dominant-baseline="middle">目标</text>
+<text class="tm" x="40" y="146" dominant-baseline="middle">TTL=1</text>
+<line class="la" x1="95" y1="146" x2="235" y2="146" marker-end="url(#arr-a)"/>
+<text class="ts" x="245" y="146" dominant-baseline="middle">R1 回 Time Exceeded</text>
+<text class="tm" x="40" y="176" dominant-baseline="middle">TTL=2</text>
+<line class="la" x1="95" y1="176" x2="385" y2="176" marker-end="url(#arr-a)"/>
+<text class="ts" x="395" y="176" dominant-baseline="middle">R2 回 Time Exceeded</text>
+<text class="tm" x="40" y="206" dominant-baseline="middle">TTL=3</text>
+<line class="la" x1="95" y1="206" x2="535" y2="206" marker-end="url(#arr-a)"/>
+<text class="ts" x="545" y="206" dominant-baseline="middle">R3 回 Time Exceeded</text>
+<rect class="bg" x="30" y="222" width="705" height="30" rx="9"/>
+<text class="ts" x="380" y="237" text-anchor="middle" dominant-baseline="middle">中间设备不回 ICMP 或被限速，就显示 * —— 不代表链路故障</text>
+</svg>
+<figcaption>图 2：每一跳的身份，是用一个"注定失败"的包换来的</figcaption>
+</figure>
+
+两个必须知道的局限：
+
+- **出现 `*` 不代表故障**。中间设备可能配置为不回 ICMP，或对 ICMP 限速。只要最终跳可达，中间丢星通常无害；
+- **延迟值只能参考**。回包路径可能与去程不同，而且路由器处理 ICMP 的优先级低于正常转发，某一跳延迟高不代表它真的慢——要看的是**从这一跳起，后面所有跳是不是都变高了**。
 
 ## 例子：一次排查记录
 

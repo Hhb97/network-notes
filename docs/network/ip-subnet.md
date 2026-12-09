@@ -71,6 +71,43 @@ summary: IP 地址、CIDR 与子网划分：从掩码算网络号、广播地址
 192.168.10.192/26 范围 .193 - .254 广播 .255
 ```
 
+<figure class="fig">
+<svg viewBox="0 0 760 250" class="dg" role="img" aria-label="图 2：把 /24 切成四个 /26，前两位变成网络位">
+<text class="th" x="380" y="34" text-anchor="middle">192.168.10.0/24 切成 4 个 /26</text>
+<text class="ta" x="250" y="74" text-anchor="middle">新增网络位</text>
+<text class="ts" x="345" y="74" text-anchor="middle">主机位</text>
+<rect class="b3" x="220" y="84" width="60" height="28" rx="7"/>
+<text class="tm" x="250" y="98" text-anchor="middle" dominant-baseline="middle">00</text>
+<rect class="b1" x="285" y="84" width="120" height="28" rx="7"/>
+<text class="tm" x="345" y="98" text-anchor="middle" dominant-baseline="middle">000000</text>
+<text class="ts" x="210" y="98" text-anchor="end" dominant-baseline="middle">子网 1</text>
+<text class="ts" x="420" y="98" dominant-baseline="middle">192.168.10.0/26 → .1 ~ .62</text>
+<rect class="b3" x="220" y="118" width="60" height="28" rx="7"/>
+<text class="tm" x="250" y="132" text-anchor="middle" dominant-baseline="middle">01</text>
+<rect class="b1" x="285" y="118" width="120" height="28" rx="7"/>
+<text class="tm" x="345" y="132" text-anchor="middle" dominant-baseline="middle">000000</text>
+<text class="ts" x="210" y="132" text-anchor="end" dominant-baseline="middle">子网 2</text>
+<text class="ts" x="420" y="132" dominant-baseline="middle">192.168.10.64/26 → .65 ~ .126</text>
+<rect class="b3" x="220" y="152" width="60" height="28" rx="7"/>
+<text class="tm" x="250" y="166" text-anchor="middle" dominant-baseline="middle">10</text>
+<rect class="b1" x="285" y="152" width="120" height="28" rx="7"/>
+<text class="tm" x="345" y="166" text-anchor="middle" dominant-baseline="middle">000000</text>
+<text class="ts" x="210" y="166" text-anchor="end" dominant-baseline="middle">子网 3</text>
+<text class="ts" x="420" y="166" dominant-baseline="middle">192.168.10.128/26 → .129 ~ .190</text>
+<rect class="b3" x="220" y="186" width="60" height="28" rx="7"/>
+<text class="tm" x="250" y="200" text-anchor="middle" dominant-baseline="middle">11</text>
+<rect class="b1" x="285" y="186" width="120" height="28" rx="7"/>
+<text class="tm" x="345" y="200" text-anchor="middle" dominant-baseline="middle">000000</text>
+<text class="ts" x="210" y="200" text-anchor="end" dominant-baseline="middle">子网 4</text>
+<text class="ts" x="420" y="200" dominant-baseline="middle">192.168.10.192/26 → .193 ~ .254</text>
+<rect class="bg" x="40" y="216" width="680" height="28" rx="9"/>
+<text class="ts" x="380" y="230" text-anchor="middle" dominant-baseline="middle">借 2 位做网络位，剩 6 位做主机位：2^6 - 2 = 62 个可用地址</text>
+</svg>
+<figcaption>图 2：子网划分就是从主机位里借几位当网络位</figcaption>
+</figure>
+
+看二进制就很清楚：`/24` 的最后一段原本 8 位全是主机位，切成 `/26` 相当于**从主机位里借 2 位当网络位**，2 位能表示 4 个子网，剩下 6 位做主机位，每个子网 `2^6 - 2 = 62` 个可用地址。
+
 > [!TIP] 别把网络号或广播地址配给主机
 > 这是最常被忽略的低级错误，会导致部分设备无法通信。
 
