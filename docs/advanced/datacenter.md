@@ -55,6 +55,35 @@ summary: 数据中心网络：Clos 架构、VLAN 的规模瓶颈、VXLAN Overlay
 
 Underlay 只关心 IP 可达，不承载租户 MAC 与 VLAN。
 
+<figure class="fig">
+<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 2：Spine-Leaf 架构，每台 Leaf 连接所有 Spine">
+<text class="th" x="380" y="34" text-anchor="middle">Spine-Leaf：任意两台 Leaf 之间跳数相同</text>
+<rect class="b3" x="220" y="60" width="140" height="38" rx="8"/>
+<text class="ts" x="290" y="79" text-anchor="middle" dominant-baseline="middle">Spine 1</text>
+<rect class="b3" x="420" y="60" width="140" height="38" rx="8"/>
+<text class="ts" x="490" y="79" text-anchor="middle" dominant-baseline="middle">Spine 2</text>
+<line class="l" x1="165" y1="150" x2="290" y2="98"/>
+<line class="l" x1="165" y1="150" x2="490" y2="98"/>
+<line class="l" x1="380" y1="150" x2="290" y2="98"/>
+<line class="l" x1="380" y1="150" x2="490" y2="98"/>
+<line class="l" x1="595" y1="150" x2="290" y2="98"/>
+<line class="l" x1="595" y1="150" x2="490" y2="98"/>
+<rect class="b2" x="100" y="150" width="130" height="38" rx="8"/>
+<text class="ts" x="165" y="169" text-anchor="middle" dominant-baseline="middle">Leaf 1</text>
+<rect class="b2" x="315" y="150" width="130" height="38" rx="8"/>
+<text class="ts" x="380" y="169" text-anchor="middle" dominant-baseline="middle">Leaf 2</text>
+<rect class="b2" x="530" y="150" width="130" height="38" rx="8"/>
+<text class="ts" x="595" y="169" text-anchor="middle" dominant-baseline="middle">Leaf 3</text>
+<rect class="bg" x="40" y="196" width="680" height="30" rx="9"/>
+<text class="ts" x="380" y="211" text-anchor="middle" dominant-baseline="middle">任意 Leaf 到 Leaf 都是 2 跳，配合 ECMP 所有链路同时在用</text>
+</svg>
+<figcaption>图 2：没有"核心—汇聚—接入"的层级，东西向流量跳数恒定</figcaption>
+</figure>
+
+和传统「核心—汇聚—接入」三层架构的关键差别是**跳数恒定**：任意两台 Leaf 之间永远是 2 跳，所以东西向流量的延迟可预期。配合 ECMP，所有上行链路**同时在用**，不像 STP 那样把一半链路阻塞掉。
+
+扩容方式也变了：加 Spine 就能等比例提升跨 Leaf 带宽，加 Leaf 就能接入更多服务器，两个维度互相独立。
+
 ## 三、VXLAN 封装
 
 ```text

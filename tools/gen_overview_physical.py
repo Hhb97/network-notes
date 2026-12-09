@@ -2,6 +2,106 @@
 """生成「从这里开始」2 篇 +「链路与物理层」2 篇。"""
 from pagegen import write, fig
 
+# 页内第二张图：手写 SVG（pagegen.fig 只支持单行方块流程图）。
+# 注意 <figure> 内部不能有空行，check.py 会校验。
+FIG_TOOL_LAYERS = '''<figure class="fig">
+<svg viewBox="0 0 760 220" class="dg" role="img" aria-label="图 2：常用排查工具按协议层次对应">
+<text class="th" x="380" y="34" text-anchor="middle">工具按层次对号入座</text>
+<rect class="b1" x="40" y="70" width="130" height="46" rx="9"/>
+<text class="tb" x="105" y="86" text-anchor="middle" dominant-baseline="middle">物理/链路</text>
+<text class="ts" x="105" y="106" text-anchor="middle" dominant-baseline="middle">ip link, ethtool</text>
+<rect class="b2" x="185" y="70" width="130" height="46" rx="9"/>
+<text class="tb" x="250" y="86" text-anchor="middle" dominant-baseline="middle">网络层</text>
+<text class="ts" x="250" y="106" text-anchor="middle" dominant-baseline="middle">ping, traceroute</text>
+<rect class="b3" x="330" y="70" width="130" height="46" rx="9"/>
+<text class="tb" x="395" y="86" text-anchor="middle" dominant-baseline="middle">传输层</text>
+<text class="ts" x="395" y="106" text-anchor="middle" dominant-baseline="middle">ss, nc</text>
+<rect class="b5" x="475" y="70" width="130" height="46" rx="9"/>
+<text class="tb" x="540" y="86" text-anchor="middle" dominant-baseline="middle">应用层</text>
+<text class="ts" x="540" y="106" text-anchor="middle" dominant-baseline="middle">curl, dig</text>
+<rect class="b4" x="620" y="70" width="110" height="46" rx="9"/>
+<text class="tb" x="675" y="86" text-anchor="middle" dominant-baseline="middle">全栈</text>
+<text class="ts" x="675" y="106" text-anchor="middle" dominant-baseline="middle">tcpdump</text>
+<rect class="bg" x="40" y="140" width="680" height="66" rx="9"/>
+<text class="ts" x="380" y="158" text-anchor="middle" dominant-baseline="middle">排查从下往上：先确认链路和路由，再看端口，最后看应用协议</text>
+<text class="ts" x="380" y="180" text-anchor="middle" dominant-baseline="middle">跳着查最容易白费功夫——应用报错往往只是下层问题的表象</text>
+<text class="ts" x="380" y="200" text-anchor="middle" dominant-baseline="middle">tcpdump 能看全栈，但它回答「发生了什么」，不回答「该从哪查」</text>
+</svg>
+<figcaption>图 2：先定位在哪一层，再选工具，比记一堆命令有用</figcaption>
+</figure>'''
+
+FIG_ENCAP = '''<figure class="fig">
+<svg viewBox="0 0 760 240" class="dg" role="img" aria-label="图 2：数据从应用层到链路层逐层加头的封装过程">
+<text class="th" x="380" y="34" text-anchor="middle">封装：每下一层加一个头</text>
+<text class="ts" x="40" y="77" dominant-baseline="middle">应用层</text>
+<rect class="b2" x="160" y="60" width="180" height="34" rx="7"/>
+<text class="ts" x="250" y="77" text-anchor="middle" dominant-baseline="middle">数据</text>
+<text class="ts" x="40" y="119" dominant-baseline="middle">传输层</text>
+<rect class="b3" x="160" y="102" width="120" height="34" rx="7"/>
+<text class="ts" x="220" y="119" text-anchor="middle" dominant-baseline="middle">TCP 头</text>
+<rect class="b2" x="285" y="102" width="180" height="34" rx="7"/>
+<text class="ts" x="375" y="119" text-anchor="middle" dominant-baseline="middle">数据</text>
+<text class="ts" x="40" y="161" dominant-baseline="middle">网络层</text>
+<rect class="b1" x="160" y="144" width="100" height="34" rx="7"/>
+<text class="ts" x="210" y="161" text-anchor="middle" dominant-baseline="middle">IP 头</text>
+<rect class="b3" x="265" y="144" width="120" height="34" rx="7"/>
+<text class="ts" x="325" y="161" text-anchor="middle" dominant-baseline="middle">TCP 头</text>
+<rect class="b2" x="390" y="144" width="180" height="34" rx="7"/>
+<text class="ts" x="480" y="161" text-anchor="middle" dominant-baseline="middle">数据</text>
+<text class="ts" x="40" y="203" dominant-baseline="middle">链路层</text>
+<rect class="b5" x="160" y="186" width="110" height="34" rx="7"/>
+<text class="ts" x="215" y="203" text-anchor="middle" dominant-baseline="middle">以太网头</text>
+<rect class="b1" x="275" y="186" width="100" height="34" rx="7"/>
+<text class="ts" x="325" y="203" text-anchor="middle" dominant-baseline="middle">IP 头</text>
+<rect class="b3" x="380" y="186" width="120" height="34" rx="7"/>
+<text class="ts" x="440" y="203" text-anchor="middle" dominant-baseline="middle">TCP 头</text>
+<rect class="b2" x="505" y="186" width="180" height="34" rx="7"/>
+<text class="ts" x="595" y="203" text-anchor="middle" dominant-baseline="middle">数据</text>
+<text class="ts" x="380" y="233" text-anchor="middle">解封装是反过来：每上一层剥一个头，按字段决定交给谁</text>
+</svg>
+<figcaption>图 2：每层只关心自己那个头，载荷对它是不透明的</figcaption>
+</figure>'''
+
+FIG_SHANNON = '''<figure class="fig">
+<svg viewBox="0 0 760 220" class="dg" role="img" aria-label="图 2：奈奎斯特与香农两个容量极限公式的分工">
+<text class="th" x="380" y="34" text-anchor="middle">两个极限：一个管码元，一个管信噪比</text>
+<rect class="bg" x="40" y="56" width="330" height="100" rx="10"/>
+<text class="th" x="205" y="76" text-anchor="middle">奈奎斯特</text>
+<text class="tm" x="205" y="104" text-anchor="middle" dominant-baseline="middle">C = 2 × B × log2(V)</text>
+<text class="ts" x="205" y="132" text-anchor="middle" dominant-baseline="middle">无噪声，受码元级数限制</text>
+<rect class="bg" x="390" y="56" width="330" height="100" rx="10"/>
+<text class="th" x="555" y="76" text-anchor="middle">香农</text>
+<text class="tm" x="555" y="104" text-anchor="middle" dominant-baseline="middle">C = B × log2(1 + S/N)</text>
+<text class="ts" x="555" y="132" text-anchor="middle" dominant-baseline="middle">有噪声，受信噪比限制</text>
+<rect class="bg" x="40" y="168" width="680" height="42" rx="9"/>
+<text class="ts" x="380" y="184" text-anchor="middle" dominant-baseline="middle">提高码元级数能突破奈奎斯特，但噪声会让误码率上升</text>
+<text class="ts" x="380" y="202" text-anchor="middle" dominant-baseline="middle">所以实际速率由两者中更小的那个决定</text>
+</svg>
+<figcaption>图 2：一个给出理想上限，一个给出现实上限</figcaption>
+</figure>'''
+
+FIG_MAC_LEARN = '''<figure class="fig">
+<svg viewBox="0 0 760 220" class="dg" role="img" aria-label="图 2：交换机先泛洪再学习 MAC 地址，之后改为单播转发">
+<text class="th" x="380" y="34" text-anchor="middle">交换机的 MAC 学习：先泛洪，后单播</text>
+<rect class="b1" x="40" y="70" width="210" height="50" rx="9"/>
+<text class="tb" x="145" y="86" text-anchor="middle" dominant-baseline="middle">① A 发给 B</text>
+<text class="ts" x="145" y="106" text-anchor="middle" dominant-baseline="middle">表里没有 B</text>
+<line class="l" x1="250" y1="95" x2="280" y2="95" marker-end="url(#arr)"/>
+<rect class="b3" x="280" y="70" width="200" height="50" rx="9"/>
+<text class="tb" x="380" y="86" text-anchor="middle" dominant-baseline="middle">泛洪到所有端口</text>
+<text class="ts" x="380" y="106" text-anchor="middle" dominant-baseline="middle">同时学到 A 的位置</text>
+<line class="la" x1="480" y1="95" x2="510" y2="95" marker-end="url(#arr-a)"/>
+<rect class="b2" x="510" y="70" width="210" height="50" rx="9"/>
+<text class="tb" x="615" y="86" text-anchor="middle" dominant-baseline="middle">③ B 回包</text>
+<text class="ts" x="615" y="106" text-anchor="middle" dominant-baseline="middle">学到 B，之后单播</text>
+<rect class="bg" x="40" y="140" width="680" height="66" rx="9"/>
+<text class="ts" x="380" y="158" text-anchor="middle" dominant-baseline="middle">MAC 表是靠「收到的帧」学的，不是靠「发出的帧」</text>
+<text class="ts" x="380" y="180" text-anchor="middle" dominant-baseline="middle">所以单向通信的设备可能一直学不到，表现为持续泛洪</text>
+<text class="ts" x="380" y="200" text-anchor="middle" dominant-baseline="middle">表项有老化时间（常见 300 秒），长时间不通信会被清掉</text>
+</svg>
+<figcaption>图 2：泛洪不是故障，是还没学到——但持续泛洪就是了</figcaption>
+</figure>'''
+
 write(
  'overview/roadmap','基础',['学习路线','工具','ping','traceroute','Wireshark'],
  '计算机网络学习路线与工具箱：先建立分层模型，再用 ping、traceroute、ss、tcpdump 和 Wireshark 把协议变成可见现象。',
@@ -22,6 +122,10 @@ write(
    '- **地址与路由**：`ip addr`、`ip route`、`arp -a`；\n'
    '- **连接状态**：`ss -tanp`（比 netstat 快）；\n'
    '- **抓包**：`tcpdump -i any -nn` 或 Wireshark 图形界面。\n\n'
+   + FIG_TOOL_LAYERS + '\n\n'
+   '**工具不是越多越好，关键是知道每个工具看的是哪一层。** 排查顺序永远是从下往上：'
+   '先确认链路和路由通，再看端口，最后才看应用协议。跳着查最容易白费功夫——'
+   '应用报的错往往只是下层问题的表象。\n\n'
    '> [!TIP] 先学过滤器\n> `tcpdump host 1.1.1.1 and port 53` 比在全量包里翻找高效得多。'),
   ('## 三、学习顺序建议',
    '不要从 OSI 七层的背诵开始。先回答三个实际问题：\n\n'
@@ -91,7 +195,11 @@ write(
    '面试和文档里提到「L2 交换机」「L3 路由」时，用的是 OSI 术语。'),
   ('## 二、封装过程',
    '应用数据 → TCP 段（加端口）→ IP 包（加地址）→ 以太网帧（加 MAC）→ 比特流。\n\n'
-   '每一层都只读自己关心的头部，不关心上层载荷是什么。这就是「分层」的工程价值。'),
+   + FIG_ENCAP + '\n\n'
+   '每一层都只读自己关心的头部，**载荷对它是不透明的**。这就是「分层」的工程价值：'
+   '换一种应用协议不用动 TCP，换 IPv4 为 IPv6 不用动应用。\n\n'
+   '这也解释了一个常见困惑——为什么 MTU 1500 能承载的应用数据不到 1500：'
+   '以太网头 14、IP 头 20、TCP 头 20，加起来 54 字节的开销先被占掉，剩下约 1460 才是你的数据（即 MSS）。'),
   ('## 三、解封装与复用',
    '接收端根据以太网类型字段判断是 IPv4 还是 IPv6；根据 IP 协议号判断 TCP/UDP；根据端口号交给具体应用。\n\n'
    '> [!NOTE] 头部里的「下一层是谁」\n> 类型字段、协议号、端口号构成了逐层拆解的路标。'),
@@ -160,7 +268,12 @@ write(
   ('## 三、两个极限公式',
    '- **奈奎斯特**（无码间串扰）：`C = 2B log2(M)`，M 为码元种类数；\n'
    '- **香农**（有噪声）：`C = B log2(1 + S/N)`。\n\n'
-   '香农给出理论上限，实际系统还要留出编码与协议开销。'),
+   + FIG_SHANNON + '\n\n'
+   '两个公式管的是不同的事：**奈奎斯特**假设没有噪声，上限只由带宽和码元级数决定——'
+   '理论上把 M 提到足够大，速率可以无限高；**香农**把噪声算进来，给出了现实中无法突破的天花板。\n\n'
+   '所以实际速率取两者中**更小**的那个。这也解释了为什么不能靠无限提高调制阶数来提速：'
+   '码元级数越多，相邻电平越接近，一点噪声就会让接收端判错。\n\n'
+   '香农给出的是理论上限，真实系统还要扣掉编码冗余与协议开销。'),
   ('## 四、误码从哪来',
    '- 衰减：距离越长信号越弱；\n'
    '- 串扰：相邻线缆互相干扰；\n'
@@ -226,6 +339,11 @@ write(
    '- 命中：从对应端口转发；\n'
    '- 未命中：向除入口外的所有端口泛洪；\n'
    '- 广播/组播：泛洪。\n\n'
+   + FIG_MAC_LEARN + '\n\n'
+   '有一个细节值得记住：**MAC 表是靠「收到的帧」学的，不是靠「发出的帧」**。'
+   '所以一个只接收不发送的设备（比如某些单向上报的工控设备），交换机永远学不到它的位置，'
+   '发给它的帧会一直泛洪——表现是网段里莫名其妙的广播流量。\n\n'
+   '表项还有**老化时间**（常见 300 秒），长时间不通信会被清掉，下次通信要重新泛洪学习。\n\n'
    '> [!NOTE] 交换机不是路由器\n> 它不修改 MAC 地址，也不隔离广播域；跨网段需要路由。'),
   ('## 三、VLAN 与 Trunk',
    'VLAN 用标签把一台物理交换机划分成多个逻辑广播域。Trunk 链路用 802.1Q 标签携带 VLAN ID。\n\n'

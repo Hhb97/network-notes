@@ -57,6 +57,32 @@ summary: 以太网帧结构、MAC 地址与交换机转发，VLAN 如何隔离�
 - 未命中：向除入口外的所有端口泛洪；
 - 广播/组播：泛洪。
 
+<figure class="fig">
+<svg viewBox="0 0 760 220" class="dg" role="img" aria-label="图 2：交换机先泛洪再学习 MAC 地址，之后改为单播转发">
+<text class="th" x="380" y="34" text-anchor="middle">交换机的 MAC 学习：先泛洪，后单播</text>
+<rect class="b1" x="40" y="70" width="210" height="50" rx="9"/>
+<text class="tb" x="145" y="86" text-anchor="middle" dominant-baseline="middle">① A 发给 B</text>
+<text class="ts" x="145" y="106" text-anchor="middle" dominant-baseline="middle">表里没有 B</text>
+<line class="l" x1="250" y1="95" x2="280" y2="95" marker-end="url(#arr)"/>
+<rect class="b3" x="280" y="70" width="200" height="50" rx="9"/>
+<text class="tb" x="380" y="86" text-anchor="middle" dominant-baseline="middle">泛洪到所有端口</text>
+<text class="ts" x="380" y="106" text-anchor="middle" dominant-baseline="middle">同时学到 A 的位置</text>
+<line class="la" x1="480" y1="95" x2="510" y2="95" marker-end="url(#arr-a)"/>
+<rect class="b2" x="510" y="70" width="210" height="50" rx="9"/>
+<text class="tb" x="615" y="86" text-anchor="middle" dominant-baseline="middle">③ B 回包</text>
+<text class="ts" x="615" y="106" text-anchor="middle" dominant-baseline="middle">学到 B，之后单播</text>
+<rect class="bg" x="40" y="140" width="680" height="66" rx="9"/>
+<text class="ts" x="380" y="158" text-anchor="middle" dominant-baseline="middle">MAC 表是靠「收到的帧」学的，不是靠「发出的帧」</text>
+<text class="ts" x="380" y="180" text-anchor="middle" dominant-baseline="middle">所以单向通信的设备可能一直学不到，表现为持续泛洪</text>
+<text class="ts" x="380" y="200" text-anchor="middle" dominant-baseline="middle">表项有老化时间（常见 300 秒），长时间不通信会被清掉</text>
+</svg>
+<figcaption>图 2：泛洪不是故障，是还没学到——但持续泛洪就是了</figcaption>
+</figure>
+
+有一个细节值得记住：**MAC 表是靠「收到的帧」学的，不是靠「发出的帧」**。所以一个只接收不发送的设备（比如某些单向上报的工控设备），交换机永远学不到它的位置，发给它的帧会一直泛洪——表现是网段里莫名其妙的广播流量。
+
+表项还有**老化时间**（常见 300 秒），长时间不通信会被清掉，下次通信要重新泛洪学习。
+
 > [!NOTE] 交换机不是路由器
 > 它不修改 MAC 地址，也不隔离广播域；跨网段需要路由。
 

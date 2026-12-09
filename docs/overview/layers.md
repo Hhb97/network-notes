@@ -54,7 +54,41 @@ summary: 用一次 HTTP 请求串起分层模型：数据怎样被逐层封装�
 
 应用数据 → TCP 段（加端口）→ IP 包（加地址）→ 以太网帧（加 MAC）→ 比特流。
 
-每一层都只读自己关心的头部，不关心上层载荷是什么。这就是「分层」的工程价值。
+<figure class="fig">
+<svg viewBox="0 0 760 240" class="dg" role="img" aria-label="图 2：数据从应用层到链路层逐层加头的封装过程">
+<text class="th" x="380" y="34" text-anchor="middle">封装：每下一层加一个头</text>
+<text class="ts" x="40" y="77" dominant-baseline="middle">应用层</text>
+<rect class="b2" x="160" y="60" width="180" height="34" rx="7"/>
+<text class="ts" x="250" y="77" text-anchor="middle" dominant-baseline="middle">数据</text>
+<text class="ts" x="40" y="119" dominant-baseline="middle">传输层</text>
+<rect class="b3" x="160" y="102" width="120" height="34" rx="7"/>
+<text class="ts" x="220" y="119" text-anchor="middle" dominant-baseline="middle">TCP 头</text>
+<rect class="b2" x="285" y="102" width="180" height="34" rx="7"/>
+<text class="ts" x="375" y="119" text-anchor="middle" dominant-baseline="middle">数据</text>
+<text class="ts" x="40" y="161" dominant-baseline="middle">网络层</text>
+<rect class="b1" x="160" y="144" width="100" height="34" rx="7"/>
+<text class="ts" x="210" y="161" text-anchor="middle" dominant-baseline="middle">IP 头</text>
+<rect class="b3" x="265" y="144" width="120" height="34" rx="7"/>
+<text class="ts" x="325" y="161" text-anchor="middle" dominant-baseline="middle">TCP 头</text>
+<rect class="b2" x="390" y="144" width="180" height="34" rx="7"/>
+<text class="ts" x="480" y="161" text-anchor="middle" dominant-baseline="middle">数据</text>
+<text class="ts" x="40" y="203" dominant-baseline="middle">链路层</text>
+<rect class="b5" x="160" y="186" width="110" height="34" rx="7"/>
+<text class="ts" x="215" y="203" text-anchor="middle" dominant-baseline="middle">以太网头</text>
+<rect class="b1" x="275" y="186" width="100" height="34" rx="7"/>
+<text class="ts" x="325" y="203" text-anchor="middle" dominant-baseline="middle">IP 头</text>
+<rect class="b3" x="380" y="186" width="120" height="34" rx="7"/>
+<text class="ts" x="440" y="203" text-anchor="middle" dominant-baseline="middle">TCP 头</text>
+<rect class="b2" x="505" y="186" width="180" height="34" rx="7"/>
+<text class="ts" x="595" y="203" text-anchor="middle" dominant-baseline="middle">数据</text>
+<text class="ts" x="380" y="233" text-anchor="middle">解封装是反过来：每上一层剥一个头，按字段决定交给谁</text>
+</svg>
+<figcaption>图 2：每层只关心自己那个头，载荷对它是不透明的</figcaption>
+</figure>
+
+每一层都只读自己关心的头部，**载荷对它是不透明的**。这就是「分层」的工程价值：换一种应用协议不用动 TCP，换 IPv4 为 IPv6 不用动应用。
+
+这也解释了一个常见困惑——为什么 MTU 1500 能承载的应用数据不到 1500：以太网头 14、IP 头 20、TCP 头 20，加起来 54 字节的开销先被占掉，剩下约 1460 才是你的数据（即 MSS）。
 
 ## 三、解封装与复用
 

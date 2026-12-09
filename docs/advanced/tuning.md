@@ -19,9 +19,43 @@ net.ipv4.ip_local_port_range = 1024 65000
 net.ipv4.tcp_max_syn_backlog = 8192
 ```
 
-- `somaxconn`：accept 队列上限，应用 listen backlog 也起作用；
+- `somaxconn`：accept（全连接）队列上限；
 - `ip_local_port_range`：客户端可用端口范围；
-- `tcp_max_syn_backlog`：半开连接队列。
+- `tcp_max_syn_backlog`：半连接队列上限。
+
+<figure class="fig">
+<svg viewBox="0 0 760 240" class="dg" role="img" aria-label="图 2：半连接队列与全连接队列，各自由不同参数控制">
+<text class="th" x="380" y="34" text-anchor="middle">两个队列，两个参数</text>
+<rect class="b1" x="40" y="95" width="130" height="46" rx="9"/>
+<text class="ts" x="105" y="118" text-anchor="middle" dominant-baseline="middle">SYN 到达</text>
+<line class="l" x1="170" y1="118" x2="220" y2="118" marker-end="url(#arr)"/>
+<rect class="b3" x="220" y="70" width="230" height="46" rx="9"/>
+<text class="tb" x="335" y="86" text-anchor="middle" dominant-baseline="middle">半连接队列 SYN_RECV</text>
+<text class="tm" x="335" y="106" text-anchor="middle" dominant-baseline="middle">tcp_max_syn_backlog</text>
+<line class="la" x1="335" y1="116" x2="335" y2="140" marker-end="url(#arr-a)"/>
+<text class="ts" x="345" y="130" dominant-baseline="middle">握手完成</text>
+<rect class="b2" x="220" y="140" width="230" height="46" rx="9"/>
+<text class="tb" x="335" y="156" text-anchor="middle" dominant-baseline="middle">全连接队列 ESTABLISHED</text>
+<text class="tm" x="335" y="176" text-anchor="middle" dominant-baseline="middle">min(backlog, somaxconn)</text>
+<line class="l" x1="450" y1="163" x2="510" y2="140" marker-end="url(#arr)"/>
+<rect class="b" x="510" y="95" width="210" height="46" rx="9"/>
+<text class="ts" x="615" y="118" text-anchor="middle" dominant-baseline="middle">应用 accept()</text>
+<rect class="bg" x="40" y="200" width="680" height="32" rx="9"/>
+<text class="ts" x="380" y="216" text-anchor="middle" dominant-baseline="middle">两个队列任一满了都丢包，但 netstat -s 的计数不同</text>
+</svg>
+<figcaption>图 2：调 backlog 之前，先搞清楚满的是哪一个队列</figcaption>
+</figure>
+
+**两个队列对应两个参数，别搞混**：半连接队列装的是收到 SYN、还没完成握手的连接，由 `tcp_max_syn_backlog` 限制；全连接队列装的是握手已完成、等应用 `accept()` 的连接，上限是 `min(应用传的 backlog, somaxconn)`。
+
+所以应用里写 `listen(fd, 4096)` 而内核 `somaxconn` 是 128 的话，**实际生效的是 128**。两边要一起改。
+
+```bash
+# 实际生效的 backlog：Send-Q；当前积压：Recv-Q
+ss -lnt | grep :8080
+# 队列溢出的计数
+netstat -s | grep -iE "SYNs to LISTEN|overflow"
+```
 
 <figure class="fig">
 <svg viewBox="0 0 760 210" class="dg" role="img" aria-label="图 1：高并发的五个内核边界，缺一项都可能成为瓶颈">

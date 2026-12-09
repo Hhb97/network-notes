@@ -61,7 +61,29 @@ summary: 物理层 basics：数字信号如何变成线路上的电压或光信�
 - **奈奎斯特**（无码间串扰）：`C = 2B log2(M)`，M 为码元种类数；
 - **香农**（有噪声）：`C = B log2(1 + S/N)`。
 
-香农给出理论上限，实际系统还要留出编码与协议开销。
+<figure class="fig">
+<svg viewBox="0 0 760 220" class="dg" role="img" aria-label="图 2：奈奎斯特与香农两个容量极限公式的分工">
+<text class="th" x="380" y="34" text-anchor="middle">两个极限：一个管码元，一个管信噪比</text>
+<rect class="bg" x="40" y="56" width="330" height="100" rx="10"/>
+<text class="th" x="205" y="76" text-anchor="middle">奈奎斯特</text>
+<text class="tm" x="205" y="104" text-anchor="middle" dominant-baseline="middle">C = 2 × B × log2(V)</text>
+<text class="ts" x="205" y="132" text-anchor="middle" dominant-baseline="middle">无噪声，受码元级数限制</text>
+<rect class="bg" x="390" y="56" width="330" height="100" rx="10"/>
+<text class="th" x="555" y="76" text-anchor="middle">香农</text>
+<text class="tm" x="555" y="104" text-anchor="middle" dominant-baseline="middle">C = B × log2(1 + S/N)</text>
+<text class="ts" x="555" y="132" text-anchor="middle" dominant-baseline="middle">有噪声，受信噪比限制</text>
+<rect class="bg" x="40" y="168" width="680" height="42" rx="9"/>
+<text class="ts" x="380" y="184" text-anchor="middle" dominant-baseline="middle">提高码元级数能突破奈奎斯特，但噪声会让误码率上升</text>
+<text class="ts" x="380" y="202" text-anchor="middle" dominant-baseline="middle">所以实际速率由两者中更小的那个决定</text>
+</svg>
+<figcaption>图 2：一个给出理想上限，一个给出现实上限</figcaption>
+</figure>
+
+两个公式管的是不同的事：**奈奎斯特**假设没有噪声，上限只由带宽和码元级数决定——理论上把 M 提到足够大，速率可以无限高；**香农**把噪声算进来，给出了现实中无法突破的天花板。
+
+所以实际速率取两者中**更小**的那个。这也解释了为什么不能靠无限提高调制阶数来提速：码元级数越多，相邻电平越接近，一点噪声就会让接收端判错。
+
+香农给出的是理论上限，真实系统还要扣掉编码冗余与协议开销。
 
 ## 四、误码从哪来
 

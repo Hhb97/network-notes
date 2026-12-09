@@ -2,6 +2,56 @@
 """生成「深入与工程」2 篇。"""
 from pagegen import write, fig
 
+# 页内第二张图：手写 SVG（pagegen.fig 只支持单行方块流程图）。
+# 注意 <figure> 内部不能有空行，check.py 会校验。
+FIG_CLOS = '''<figure class="fig">
+<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 2：Spine-Leaf 架构，每台 Leaf 连接所有 Spine">
+<text class="th" x="380" y="34" text-anchor="middle">Spine-Leaf：任意两台 Leaf 之间跳数相同</text>
+<rect class="b3" x="220" y="60" width="140" height="38" rx="8"/>
+<text class="ts" x="290" y="79" text-anchor="middle" dominant-baseline="middle">Spine 1</text>
+<rect class="b3" x="420" y="60" width="140" height="38" rx="8"/>
+<text class="ts" x="490" y="79" text-anchor="middle" dominant-baseline="middle">Spine 2</text>
+<line class="l" x1="165" y1="150" x2="290" y2="98"/>
+<line class="l" x1="165" y1="150" x2="490" y2="98"/>
+<line class="l" x1="380" y1="150" x2="290" y2="98"/>
+<line class="l" x1="380" y1="150" x2="490" y2="98"/>
+<line class="l" x1="595" y1="150" x2="290" y2="98"/>
+<line class="l" x1="595" y1="150" x2="490" y2="98"/>
+<rect class="b2" x="100" y="150" width="130" height="38" rx="8"/>
+<text class="ts" x="165" y="169" text-anchor="middle" dominant-baseline="middle">Leaf 1</text>
+<rect class="b2" x="315" y="150" width="130" height="38" rx="8"/>
+<text class="ts" x="380" y="169" text-anchor="middle" dominant-baseline="middle">Leaf 2</text>
+<rect class="b2" x="530" y="150" width="130" height="38" rx="8"/>
+<text class="ts" x="595" y="169" text-anchor="middle" dominant-baseline="middle">Leaf 3</text>
+<rect class="bg" x="40" y="196" width="680" height="30" rx="9"/>
+<text class="ts" x="380" y="211" text-anchor="middle" dominant-baseline="middle">任意 Leaf 到 Leaf 都是 2 跳，配合 ECMP 所有链路同时在用</text>
+</svg>
+<figcaption>图 2：没有"核心—汇聚—接入"的层级，东西向流量跳数恒定</figcaption>
+</figure>'''
+
+FIG_BACKLOG_QUEUES = '''<figure class="fig">
+<svg viewBox="0 0 760 240" class="dg" role="img" aria-label="图 2：半连接队列与全连接队列，各自由不同参数控制">
+<text class="th" x="380" y="34" text-anchor="middle">两个队列，两个参数</text>
+<rect class="b1" x="40" y="95" width="130" height="46" rx="9"/>
+<text class="ts" x="105" y="118" text-anchor="middle" dominant-baseline="middle">SYN 到达</text>
+<line class="l" x1="170" y1="118" x2="220" y2="118" marker-end="url(#arr)"/>
+<rect class="b3" x="220" y="70" width="230" height="46" rx="9"/>
+<text class="tb" x="335" y="86" text-anchor="middle" dominant-baseline="middle">半连接队列 SYN_RECV</text>
+<text class="tm" x="335" y="106" text-anchor="middle" dominant-baseline="middle">tcp_max_syn_backlog</text>
+<line class="la" x1="335" y1="116" x2="335" y2="140" marker-end="url(#arr-a)"/>
+<text class="ts" x="345" y="130" dominant-baseline="middle">握手完成</text>
+<rect class="b2" x="220" y="140" width="230" height="46" rx="9"/>
+<text class="tb" x="335" y="156" text-anchor="middle" dominant-baseline="middle">全连接队列 ESTABLISHED</text>
+<text class="tm" x="335" y="176" text-anchor="middle" dominant-baseline="middle">min(backlog, somaxconn)</text>
+<line class="l" x1="450" y1="163" x2="510" y2="140" marker-end="url(#arr)"/>
+<rect class="b" x="510" y="95" width="210" height="46" rx="9"/>
+<text class="ts" x="615" y="118" text-anchor="middle" dominant-baseline="middle">应用 accept()</text>
+<rect class="bg" x="40" y="200" width="680" height="32" rx="9"/>
+<text class="ts" x="380" y="216" text-anchor="middle" dominant-baseline="middle">两个队列任一满了都丢包，但 netstat -s 的计数不同</text>
+</svg>
+<figcaption>图 2：调 backlog 之前，先搞清楚满的是哪一个队列</figcaption>
+</figure>'''
+
 write(
  'advanced/datacenter','进阶',['数据中心','Overlay','VXLAN','Clos','RDMA'],
  '数据中心网络：Clos 架构、VLAN 的规模瓶颈、VXLAN Overlay 与 Underlay 的分工，以及 RDMA 对网络的新要求。',
@@ -18,7 +68,12 @@ write(
   ('## 二、Clos 与 Underlay',
    '现代数据中心常用 Spine-Leaf（Clos）架构：每台 Leaf 连接所有 Spine，任意两台 Leaf 之间跳数一致。\n\n'
    '配合 ECMP 与路由协议（如 BGP），链路利用率高、故障收敛快。\n\n'
-   'Underlay 只关心 IP 可达，不承载租户 MAC 与 VLAN。'),
+   'Underlay 只关心 IP 可达，不承载租户 MAC 与 VLAN。\n\n'
+   + FIG_CLOS + '\n\n'
+   '和传统「核心—汇聚—接入」三层架构的关键差别是**跳数恒定**：任意两台 Leaf 之间永远是 2 跳，'
+   '所以东西向流量的延迟可预期。配合 ECMP，所有上行链路**同时在用**，不像 STP 那样把一半链路阻塞掉。\n\n'
+   '扩容方式也变了：加 Spine 就能等比例提升跨 Leaf 带宽，加 Leaf 就能接入更多服务器，'
+   '两个维度互相独立。'),
   ('## 三、VXLAN 封装',
    '```text\n外层以太网 | 外层 IP | UDP(4789) | VXLAN 头(VNI) | 内层以太网帧\n```\n\n'
    'VNI 24 位，支持约 1600 万个逻辑网络。VTEP 负责封装与解封装。\n\n'
@@ -77,9 +132,21 @@ write(
  [
   ('## 一、连接建立相关',
    '```bash\nnet.core.somaxconn = 4096\nnet.ipv4.ip_local_port_range = 1024 65000\nnet.ipv4.tcp_max_syn_backlog = 8192\n```\n\n'
-   '- `somaxconn`：accept 队列上限，应用 listen backlog 也起作用；\n'
+   '- `somaxconn`：accept（全连接）队列上限；\n'
    '- `ip_local_port_range`：客户端可用端口范围；\n'
-   '- `tcp_max_syn_backlog`：半开连接队列。'),
+   '- `tcp_max_syn_backlog`：半连接队列上限。\n\n'
+   + FIG_BACKLOG_QUEUES + '\n\n'
+   '**两个队列对应两个参数，别搞混**：半连接队列装的是收到 SYN、还没完成握手的连接，'
+   '由 `tcp_max_syn_backlog` 限制；全连接队列装的是握手已完成、等应用 `accept()` 的连接，'
+   '上限是 `min(应用传的 backlog, somaxconn)`。\n\n'
+   '所以应用里写 `listen(fd, 4096)` 而内核 `somaxconn` 是 128 的话，**实际生效的是 128**。'
+   '两边要一起改。\n\n'
+   '```bash\n'
+   '# 实际生效的 backlog：Send-Q；当前积压：Recv-Q\n'
+   'ss -lnt | grep :8080\n'
+   '# 队列溢出的计数\n'
+   'netstat -s | grep -iE "SYNs to LISTEN|overflow"\n'
+   '```'),
   ('## 二、缓冲区',
    '```bash\nnet.core.rmem_max / wmem_max\nnet.ipv4.tcp_rmem / tcp_wmem\nnet.core.netdev_max_backlog\n```\n\n'
    '先看 BDP 与实际队列，再决定是否调大。盲目调大会增加内存与延迟。'),

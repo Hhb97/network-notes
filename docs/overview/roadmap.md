@@ -56,6 +56,34 @@ summary: 计算机网络学习路线与工具箱：先建立分层模型，再�
 - **连接状态**：`ss -tanp`（比 netstat 快）；
 - **抓包**：`tcpdump -i any -nn` 或 Wireshark 图形界面。
 
+<figure class="fig">
+<svg viewBox="0 0 760 220" class="dg" role="img" aria-label="图 2：常用排查工具按协议层次对应">
+<text class="th" x="380" y="34" text-anchor="middle">工具按层次对号入座</text>
+<rect class="b1" x="40" y="70" width="130" height="46" rx="9"/>
+<text class="tb" x="105" y="86" text-anchor="middle" dominant-baseline="middle">物理/链路</text>
+<text class="ts" x="105" y="106" text-anchor="middle" dominant-baseline="middle">ip link, ethtool</text>
+<rect class="b2" x="185" y="70" width="130" height="46" rx="9"/>
+<text class="tb" x="250" y="86" text-anchor="middle" dominant-baseline="middle">网络层</text>
+<text class="ts" x="250" y="106" text-anchor="middle" dominant-baseline="middle">ping, traceroute</text>
+<rect class="b3" x="330" y="70" width="130" height="46" rx="9"/>
+<text class="tb" x="395" y="86" text-anchor="middle" dominant-baseline="middle">传输层</text>
+<text class="ts" x="395" y="106" text-anchor="middle" dominant-baseline="middle">ss, nc</text>
+<rect class="b5" x="475" y="70" width="130" height="46" rx="9"/>
+<text class="tb" x="540" y="86" text-anchor="middle" dominant-baseline="middle">应用层</text>
+<text class="ts" x="540" y="106" text-anchor="middle" dominant-baseline="middle">curl, dig</text>
+<rect class="b4" x="620" y="70" width="110" height="46" rx="9"/>
+<text class="tb" x="675" y="86" text-anchor="middle" dominant-baseline="middle">全栈</text>
+<text class="ts" x="675" y="106" text-anchor="middle" dominant-baseline="middle">tcpdump</text>
+<rect class="bg" x="40" y="140" width="680" height="66" rx="9"/>
+<text class="ts" x="380" y="158" text-anchor="middle" dominant-baseline="middle">排查从下往上：先确认链路和路由，再看端口，最后看应用协议</text>
+<text class="ts" x="380" y="180" text-anchor="middle" dominant-baseline="middle">跳着查最容易白费功夫——应用报错往往只是下层问题的表象</text>
+<text class="ts" x="380" y="200" text-anchor="middle" dominant-baseline="middle">tcpdump 能看全栈，但它回答「发生了什么」，不回答「该从哪查」</text>
+</svg>
+<figcaption>图 2：先定位在哪一层，再选工具，比记一堆命令有用</figcaption>
+</figure>
+
+**工具不是越多越好，关键是知道每个工具看的是哪一层。** 排查顺序永远是从下往上：先确认链路和路由通，再看端口，最后才看应用协议。跳着查最容易白费功夫——应用报的错往往只是下层问题的表象。
+
 > [!TIP] 先学过滤器
 > `tcpdump host 1.1.1.1 and port 53` 比在全量包里翻找高效得多。
 
