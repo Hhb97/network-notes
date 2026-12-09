@@ -60,13 +60,42 @@ summary: DNS 解析流程、记录类型、缓存与 TTL，以及污染/劫持�
 
 ## 三、TTL 与发布
 
-TTL 决定缓存时间。改 IP 前应提前降低 TTL，改完再恢复，避免旧 IP 继续被访问。
+TTL 决定缓存时间。**改 IP 前必须提前降低 TTL**，改完再恢复——否则切换后最长还要等一个旧 TTL 的时长。
+
+<figure class="fig">
+<svg viewBox="0 0 760 240" class="dg" role="img" aria-label="图 2：改 IP 前先降低 TTL，改完再恢复的发布时序">
+<text class="th" x="380" y="34" text-anchor="middle">改 IP 前要先降 TTL</text>
+<rect class="b1" x="40" y="60" width="160" height="46" rx="9"/>
+<text class="tb" x="120" y="76" text-anchor="middle" dominant-baseline="middle">T-2h</text>
+<text class="ts" x="120" y="96" text-anchor="middle" dominant-baseline="middle">TTL 3600 → 60</text>
+<line class="l" x1="200" y1="83" x2="215" y2="83" marker-end="url(#arr)"/>
+<rect class="b2" x="215" y="60" width="160" height="46" rx="9"/>
+<text class="tb" x="295" y="76" text-anchor="middle" dominant-baseline="middle">T-1h</text>
+<text class="ts" x="295" y="96" text-anchor="middle" dominant-baseline="middle">等旧 TTL 过期</text>
+<line class="l" x1="375" y1="83" x2="390" y2="83" marker-end="url(#arr)"/>
+<rect class="b3" x="390" y="60" width="160" height="46" rx="9"/>
+<text class="tb" x="470" y="76" text-anchor="middle" dominant-baseline="middle">T</text>
+<text class="ts" x="470" y="96" text-anchor="middle" dominant-baseline="middle">改 A 记录</text>
+<line class="l" x1="550" y1="83" x2="565" y2="83" marker-end="url(#arr)"/>
+<rect class="b2" x="565" y="60" width="170" height="46" rx="9"/>
+<text class="tb" x="650" y="76" text-anchor="middle" dominant-baseline="middle">T+1h</text>
+<text class="ts" x="650" y="96" text-anchor="middle" dominant-baseline="middle">TTL 恢复 3600</text>
+<text class="ta" x="380" y="142" text-anchor="middle">不提前降 TTL，改完最长还要等 3600 秒才全量生效</text>
+<rect class="bg" x="40" y="160" width="680" height="56" rx="9"/>
+<text class="ts" x="380" y="180" text-anchor="middle" dominant-baseline="middle">浏览器、操作系统、递归解析器各有一层缓存，都按 TTL 计时</text>
+<text class="ts" x="380" y="202" text-anchor="middle" dominant-baseline="middle">所以「改完立刻不生效」不是故障，是还没过期</text>
+</svg>
+<figcaption>图 2：TTL 是提前量，不是改完才开始算的等待时间</figcaption>
+</figure>
 
 ```bash
-dig example.com +noall +answer
-dig example.com A @8.8.8.8
-dig +trace example.com
+dig example.com +noall +answer      # 看记录和剩余 TTL
+dig example.com A @8.8.8.8          # 指定递归服务器，绕过本地缓存
+dig +trace example.com              # 从根开始逐级解析，定位是哪一层返回的
 ```
+
+> [!TIP] 「改完不生效」先看 TTL 剩多少
+> `dig` 返回的 TTL 是**递归服务器上这条记录的剩余秒数**，每查一次都会变小。它归零之前，这台递归服务器不会去问权威——换一台递归服务器查，结果可能完全不同。
 
 ## 四、劫持与污染
 

@@ -54,8 +54,44 @@ summary: HTTP/1.1 与 HTTP/2：连接复用、队头阻塞、二进制帧与多�
 - **HPACK**：压缩头部；
 - **服务器推送**：可主动发资源（实际使用有限）。
 
-> [!NOTE] HTTP/2 仍有队头阻塞
-> TCP 字节流有序，一个丢包会阻塞同一连接上所有流；HTTP/3 用 QUIC 解决。
+<figure class="fig">
+<svg viewBox="0 0 760 260" class="dg" role="img" aria-label="图 2：HTTP/1.1 串行、HTTP/2 多路复用、HTTP/3 独立流的队头阻塞差异">
+<text class="ts" x="40" y="58" dominant-baseline="middle">HTTP/1.1</text>
+<rect class="b1" x="150" y="40" width="130" height="30" rx="7"/>
+<text class="ts" x="215" y="55" text-anchor="middle" dominant-baseline="middle">请求 1</text>
+<rect class="b1" x="290" y="40" width="130" height="30" rx="7"/>
+<text class="ts" x="355" y="55" text-anchor="middle" dominant-baseline="middle">请求 2</text>
+<rect class="b1" x="430" y="40" width="130" height="30" rx="7"/>
+<text class="ts" x="495" y="55" text-anchor="middle" dominant-baseline="middle">请求 3</text>
+<text class="ts" x="575" y="55" dominant-baseline="middle">串行，前一个堵后面</text>
+<text class="ts" x="40" y="116" dominant-baseline="middle">HTTP/2</text>
+<rect class="bg" x="150" y="96" width="410" height="40" rx="8"/>
+<rect class="b2" x="160" y="104" width="120" height="24" rx="6"/>
+<text class="ts" x="220" y="116" text-anchor="middle" dominant-baseline="middle">流 1</text>
+<rect class="b2" x="290" y="104" width="120" height="24" rx="6"/>
+<text class="ts" x="350" y="116" text-anchor="middle" dominant-baseline="middle">流 2</text>
+<rect class="b2" x="420" y="104" width="130" height="24" rx="6"/>
+<text class="ts" x="485" y="116" text-anchor="middle" dominant-baseline="middle">流 3</text>
+<text class="ts" x="575" y="116" dominant-baseline="middle">一条 TCP，丢包全堵</text>
+<text class="ts" x="40" y="171" dominant-baseline="middle">HTTP/3</text>
+<rect class="b3" x="150" y="156" width="130" height="30" rx="7"/>
+<text class="ts" x="215" y="171" text-anchor="middle" dominant-baseline="middle">流 1</text>
+<rect class="b3" x="290" y="156" width="130" height="30" rx="7"/>
+<text class="ts" x="355" y="171" text-anchor="middle" dominant-baseline="middle">流 2</text>
+<rect class="b4" x="430" y="156" width="130" height="30" rx="7"/>
+<text class="ts" x="495" y="171" text-anchor="middle" dominant-baseline="middle">流 3 丢包</text>
+<text class="ts" x="575" y="171" dominant-baseline="middle">只堵自己那条流</text>
+<rect class="bg" x="40" y="200" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="218" text-anchor="middle" dominant-baseline="middle">HTTP/2 解决的是应用层队头阻塞，TCP 层的依然存在</text>
+<text class="ts" x="380" y="238" text-anchor="middle" dominant-baseline="middle">QUIC 让每条流独立重传，这才是 HTTP/3 的核心</text>
+</svg>
+<figcaption>图 2：队头阻塞被搬了一层，直到 HTTP/3 才真正消除</figcaption>
+</figure>
+
+> [!NOTE] HTTP/2 仍有队头阻塞，只是换了一层
+> HTTP/1.1 的阻塞在**请求级**：一条连接上前一个响应没回完，后面排队。HTTP/2 用流解决了它。
+> 但多个流跑在**同一条 TCP 连接**上，而 TCP 保证字节流有序——某个流丢了一个包，其他流已经到达的数据也要跟着等。所以丢包率高的网络上，HTTP/2 有时反而不如多条 HTTP/1.1 连接。
+> HTTP/3 把传输层换成 QUIC，每条流独立重传，才真正消除了这一层。
 
 ## 三、缓存头部
 

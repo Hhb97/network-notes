@@ -2,6 +2,111 @@
 """生成「应用层」4 篇。"""
 from pagegen import write, fig
 
+# 页内第二张图：手写 SVG（pagegen.fig 只支持单行方块流程图）。
+# 注意 <figure> 内部不能有空行，check.py 会校验。
+FIG_DNS_TTL = '''<figure class="fig">
+<svg viewBox="0 0 760 240" class="dg" role="img" aria-label="图 2：改 IP 前先降低 TTL，改完再恢复的发布时序">
+<text class="th" x="380" y="34" text-anchor="middle">改 IP 前要先降 TTL</text>
+<rect class="b1" x="40" y="60" width="160" height="46" rx="9"/>
+<text class="tb" x="120" y="76" text-anchor="middle" dominant-baseline="middle">T-2h</text>
+<text class="ts" x="120" y="96" text-anchor="middle" dominant-baseline="middle">TTL 3600 → 60</text>
+<line class="l" x1="200" y1="83" x2="215" y2="83" marker-end="url(#arr)"/>
+<rect class="b2" x="215" y="60" width="160" height="46" rx="9"/>
+<text class="tb" x="295" y="76" text-anchor="middle" dominant-baseline="middle">T-1h</text>
+<text class="ts" x="295" y="96" text-anchor="middle" dominant-baseline="middle">等旧 TTL 过期</text>
+<line class="l" x1="375" y1="83" x2="390" y2="83" marker-end="url(#arr)"/>
+<rect class="b3" x="390" y="60" width="160" height="46" rx="9"/>
+<text class="tb" x="470" y="76" text-anchor="middle" dominant-baseline="middle">T</text>
+<text class="ts" x="470" y="96" text-anchor="middle" dominant-baseline="middle">改 A 记录</text>
+<line class="l" x1="550" y1="83" x2="565" y2="83" marker-end="url(#arr)"/>
+<rect class="b2" x="565" y="60" width="170" height="46" rx="9"/>
+<text class="tb" x="650" y="76" text-anchor="middle" dominant-baseline="middle">T+1h</text>
+<text class="ts" x="650" y="96" text-anchor="middle" dominant-baseline="middle">TTL 恢复 3600</text>
+<text class="ta" x="380" y="142" text-anchor="middle">不提前降 TTL，改完最长还要等 3600 秒才全量生效</text>
+<rect class="bg" x="40" y="160" width="680" height="56" rx="9"/>
+<text class="ts" x="380" y="180" text-anchor="middle" dominant-baseline="middle">浏览器、操作系统、递归解析器各有一层缓存，都按 TTL 计时</text>
+<text class="ts" x="380" y="202" text-anchor="middle" dominant-baseline="middle">所以「改完立刻不生效」不是故障，是还没过期</text>
+</svg>
+<figcaption>图 2：TTL 是提前量，不是改完才开始算的等待时间</figcaption>
+</figure>'''
+
+FIG_HTTP_MUX = '''<figure class="fig">
+<svg viewBox="0 0 760 260" class="dg" role="img" aria-label="图 2：HTTP/1.1 串行、HTTP/2 多路复用、HTTP/3 独立流的队头阻塞差异">
+<text class="ts" x="40" y="58" dominant-baseline="middle">HTTP/1.1</text>
+<rect class="b1" x="150" y="40" width="130" height="30" rx="7"/>
+<text class="ts" x="215" y="55" text-anchor="middle" dominant-baseline="middle">请求 1</text>
+<rect class="b1" x="290" y="40" width="130" height="30" rx="7"/>
+<text class="ts" x="355" y="55" text-anchor="middle" dominant-baseline="middle">请求 2</text>
+<rect class="b1" x="430" y="40" width="130" height="30" rx="7"/>
+<text class="ts" x="495" y="55" text-anchor="middle" dominant-baseline="middle">请求 3</text>
+<text class="ts" x="575" y="55" dominant-baseline="middle">串行，前一个堵后面</text>
+<text class="ts" x="40" y="116" dominant-baseline="middle">HTTP/2</text>
+<rect class="bg" x="150" y="96" width="410" height="40" rx="8"/>
+<rect class="b2" x="160" y="104" width="120" height="24" rx="6"/>
+<text class="ts" x="220" y="116" text-anchor="middle" dominant-baseline="middle">流 1</text>
+<rect class="b2" x="290" y="104" width="120" height="24" rx="6"/>
+<text class="ts" x="350" y="116" text-anchor="middle" dominant-baseline="middle">流 2</text>
+<rect class="b2" x="420" y="104" width="130" height="24" rx="6"/>
+<text class="ts" x="485" y="116" text-anchor="middle" dominant-baseline="middle">流 3</text>
+<text class="ts" x="575" y="116" dominant-baseline="middle">一条 TCP，丢包全堵</text>
+<text class="ts" x="40" y="171" dominant-baseline="middle">HTTP/3</text>
+<rect class="b3" x="150" y="156" width="130" height="30" rx="7"/>
+<text class="ts" x="215" y="171" text-anchor="middle" dominant-baseline="middle">流 1</text>
+<rect class="b3" x="290" y="156" width="130" height="30" rx="7"/>
+<text class="ts" x="355" y="171" text-anchor="middle" dominant-baseline="middle">流 2</text>
+<rect class="b4" x="430" y="156" width="130" height="30" rx="7"/>
+<text class="ts" x="495" y="171" text-anchor="middle" dominant-baseline="middle">流 3 丢包</text>
+<text class="ts" x="575" y="171" dominant-baseline="middle">只堵自己那条流</text>
+<rect class="bg" x="40" y="200" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="218" text-anchor="middle" dominant-baseline="middle">HTTP/2 解决的是应用层队头阻塞，TCP 层的依然存在</text>
+<text class="ts" x="380" y="238" text-anchor="middle" dominant-baseline="middle">QUIC 让每条流独立重传，这才是 HTTP/3 的核心</text>
+</svg>
+<figcaption>图 2：队头阻塞被搬了一层，直到 HTTP/3 才真正消除</figcaption>
+</figure>'''
+
+FIG_CERT_CHAIN = '''<figure class="fig">
+<svg viewBox="0 0 760 250" class="dg" role="img" aria-label="图 2：证书链由叶子、中间 CA 与根 CA 组成，服务器必须发送中间证书">
+<text class="th" x="380" y="34" text-anchor="middle">证书链：服务器必须把中间证书一起发</text>
+<rect class="b1" x="40" y="60" width="180" height="46" rx="9"/>
+<text class="tb" x="130" y="76" text-anchor="middle" dominant-baseline="middle">叶子证书</text>
+<text class="ts" x="130" y="96" text-anchor="middle" dominant-baseline="middle">example.com</text>
+<line class="l" x1="220" y1="83" x2="260" y2="83" marker-end="url(#arr)"/>
+<rect class="b3" x="260" y="60" width="180" height="46" rx="9"/>
+<text class="tb" x="350" y="76" text-anchor="middle" dominant-baseline="middle">中间 CA</text>
+<text class="ts" x="350" y="96" text-anchor="middle" dominant-baseline="middle">服务器要发这个</text>
+<line class="l" x1="440" y1="83" x2="480" y2="83" marker-end="url(#arr)"/>
+<rect class="b2" x="480" y="60" width="180" height="46" rx="9"/>
+<text class="tb" x="570" y="76" text-anchor="middle" dominant-baseline="middle">根 CA</text>
+<text class="ts" x="570" y="96" text-anchor="middle" dominant-baseline="middle">已在系统信任库</text>
+<text class="ta" x="380" y="146" text-anchor="middle">漏发中间证书 → 部分客户端报「证书链不完整」</text>
+<rect class="bg" x="40" y="166" width="680" height="56" rx="9"/>
+<text class="ts" x="380" y="186" text-anchor="middle" dominant-baseline="middle">浏览器可能缓存过中间证书而「看起来正常」，curl 和移动端则直接失败</text>
+<text class="ts" x="380" y="208" text-anchor="middle" dominant-baseline="middle">用 openssl s_client -showcerts 确认服务器发了几张</text>
+</svg>
+<figcaption>图 2：根证书在客户端，中间证书要你自己带上</figcaption>
+</figure>'''
+
+FIG_WS_PROXY = '''<figure class="fig">
+<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 2：反向代理的读超时会单方面切断空闲的 WebSocket 长连接">
+<text class="th" x="380" y="34" text-anchor="middle">最常见的 WebSocket 线上问题：代理读超时</text>
+<rect class="b1" x="40" y="60" width="160" height="46" rx="9"/>
+<text class="ts" x="120" y="83" text-anchor="middle" dominant-baseline="middle">客户端</text>
+<line class="l" x1="200" y1="83" x2="240" y2="83" marker-end="url(#arr)"/>
+<rect class="b3" x="240" y="60" width="200" height="46" rx="9"/>
+<text class="tb" x="340" y="76" text-anchor="middle" dominant-baseline="middle">反向代理</text>
+<text class="tm" x="340" y="96" text-anchor="middle" dominant-baseline="middle">read timeout 60s</text>
+<line class="l" x1="440" y1="83" x2="490" y2="83" marker-end="url(#arr)"/>
+<rect class="b2" x="490" y="60" width="160" height="46" rx="9"/>
+<text class="ts" x="570" y="83" text-anchor="middle" dominant-baseline="middle">应用服务</text>
+<line class="la" x1="340" y1="106" x2="340" y2="134" marker-end="url(#arr-a)"/>
+<text class="ta" x="340" y="150" text-anchor="middle">60 秒没有数据就断开</text>
+<rect class="bg" x="40" y="170" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="188" text-anchor="middle" dominant-baseline="middle">业务空闲期超过 60 秒，代理单方面断开，两端都不知道</text>
+<text class="ts" x="380" y="208" text-anchor="middle" dominant-baseline="middle">心跳间隔必须小于代理超时；同时把代理超时配到大于心跳</text>
+</svg>
+<figcaption>图 2：长连接断在中间，两端的 TCP 状态都还是 ESTABLISHED</figcaption>
+</figure>'''
+
 write(
  'application/dns','基础',['DNS','域名解析','缓存','TTL','劫持'],
  'DNS 解析流程、记录类型、缓存与 TTL，以及污染/劫持的常见表现与验证命令。',
@@ -22,8 +127,12 @@ write(
    '| NS | 权威服务器 |\n\n'
    '> [!NOTE] CNAME 不能与其他记录共存\n> 同一主机名有 CNAME 时不能再有 A 记录，这是常见配置错误。'),
   ('## 三、TTL 与发布',
-   'TTL 决定缓存时间。改 IP 前应提前降低 TTL，改完再恢复，避免旧 IP 继续被访问。\n\n'
-   '```bash\ndig example.com +noall +answer\ndig example.com A @8.8.8.8\ndig +trace example.com\n```'),
+   'TTL 决定缓存时间。**改 IP 前必须提前降低 TTL**，改完再恢复——否则切换后最长还要等一个旧 TTL 的时长。\n\n'
+   + FIG_DNS_TTL + '\n\n'
+   '```bash\ndig example.com +noall +answer      # 看记录和剩余 TTL\ndig example.com A @8.8.8.8          # 指定递归服务器，绕过本地缓存\ndig +trace example.com              # 从根开始逐级解析，定位是哪一层返回的\n```\n\n'
+   '> [!TIP] 「改完不生效」先看 TTL 剩多少\n'
+   '> `dig` 返回的 TTL 是**递归服务器上这条记录的剩余秒数**，每查一次都会变小。'
+   '它归零之前，这台递归服务器不会去问权威——换一台递归服务器查，结果可能完全不同。'),
   ('## 四、劫持与污染',
    '- 本地 hosts 被改；\n'
    '- 递归解析器返回错误 IP；\n'
@@ -88,7 +197,12 @@ write(
    '- **多路复用**：同一连接上多个流交错发送；\n'
    '- **HPACK**：压缩头部；\n'
    '- **服务器推送**：可主动发资源（实际使用有限）。\n\n'
-   '> [!NOTE] HTTP/2 仍有队头阻塞\n> TCP 字节流有序，一个丢包会阻塞同一连接上所有流；HTTP/3 用 QUIC 解决。'),
+   + FIG_HTTP_MUX + '\n\n'
+   '> [!NOTE] HTTP/2 仍有队头阻塞，只是换了一层\n'
+   '> HTTP/1.1 的阻塞在**请求级**：一条连接上前一个响应没回完，后面排队。HTTP/2 用流解决了它。\n'
+   '> 但多个流跑在**同一条 TCP 连接**上，而 TCP 保证字节流有序——某个流丢了一个包，'
+   '其他流已经到达的数据也要跟着等。所以丢包率高的网络上，HTTP/2 有时反而不如多条 HTTP/1.1 连接。\n'
+   '> HTTP/3 把传输层换成 QUIC，每条流独立重传，才真正消除了这一层。'),
   ('## 三、缓存头部',
    '| 头部 | 作用 |\n| --- | --- |\n'
    '| `Cache-Control: max-age=3600` | 浏览器/CDN 缓存时长 |\n'
@@ -151,11 +265,19 @@ write(
    '```text\nClientHello (SNI, 支持的套件) →\n← ServerHello + 证书 + 密钥交换\n客户端校验证书 → 生成会话密钥 →\nFinished ↔ Finished → 应用数据\n```\n\n'
    'TLS 1.3 减少往返，并把密钥交换提前，握手更快也更安全。'),
   ('## 二、证书校验失败常见原因',
-   '- 域名不匹配（证书是 www 但访问 apex）；\n'
-   '- 链不完整（缺中间证书）；\n'
+   '- **域名不匹配**（证书签的是 www 但访问了 apex，或缺少 SAN 条目）；\n'
+   '- **链不完整**（缺中间证书）；\n'
    '- 已过期或未生效；\n'
    '- 自签名或私有 CA 不在信任库；\n'
-   '- 系统时间错误。'),
+   '- **系统时间错误**（客户端时间偏差大会把有效证书判成过期）。\n\n'
+   + FIG_CERT_CHAIN + '\n\n'
+   '第二条最容易漏，因为它**只在部分客户端上出错**：浏览器可能之前访问别的站点时缓存过同一张中间证书，'
+   '于是显示正常；而 `curl`、Java 客户端、移动端没有这层缓存，直接报链不完整。'
+   '「浏览器能开、接口调不通」十有八九是这个。\n\n'
+   '```bash\n'
+   '# 看服务器实际发了几张证书\n'
+   'openssl s_client -connect example.com:443 -servername example.com -showcerts </dev/null\n'
+   '```'),
   ('## 三、OCSP 与吊销',
    '浏览器通过 CRL 或 OCSP 检查证书是否吊销。OCSP Stapling 由服务器附带签名响应，减少一次外部请求并保护隐私。\n\n'
    '> [!WARNING] 别忽略证书错误\n> 生产环境不要让用户点「继续访问」；这会掩盖真实的中间人攻击。'),
@@ -215,11 +337,25 @@ write(
    '- opcode：0x1 文本、0x2 二进制、0x8 关闭、0x9 Ping；\n'
    '- 客户端发帧必须掩码，服务端发帧不能掩码。'),
   ('## 三、线上常见问题',
-   '- 代理不支持 Upgrade，握手失败；\n'
-   '- 反向代理读超时太短，长连接被断开；\n'
-   '- NAT 超时导致「假在线」；\n'
-   '- 消息无序号，重连后无法续传。\n\n'
-   '> [!NOTE] 心跳要双向\n> 服务端发 Ping、客户端回 Pong；同时客户端也应有超时检测。'),
+   '- 代理不支持 `Upgrade`，握手直接失败（返回 200 而不是 101）；\n'
+   '- **反向代理读超时太短**，空闲的长连接被单方面切断；\n'
+   '- NAT 超时导致「假在线」——两端 TCP 状态都是 ESTABLISHED，中间早断了；\n'
+   '- 消息无序号，重连后无法续传，用户看到消息丢失。\n\n'
+   + FIG_WS_PROXY + '\n\n'
+   '第二条是最常见的：Nginx 的 `proxy_read_timeout` 默认 60 秒，业务空闲超过这个时长，'
+   '代理就关掉连接，而**两端的应用都不会立刻知道**。\n\n'
+   '```nginx\n'
+   'location /ws {\n'
+   '    proxy_pass http://backend;\n'
+   '    proxy_http_version 1.1;\n'
+   '    proxy_set_header Upgrade $http_upgrade;\n'
+   '    proxy_set_header Connection "upgrade";\n'
+   '    proxy_read_timeout 300s;        # 要大于心跳间隔\n'
+   '}\n'
+   '```\n\n'
+   '> [!NOTE] 心跳要双向，且间隔要卡在中间\n'
+   '> 服务端发 Ping、客户端回 Pong，同时客户端自己也要有超时检测。'
+   '心跳间隔必须**小于**链路上最短的那个超时（代理、NAT、防火墙取最小值），否则等于没配。'),
   ('## 四、与 HTTP 长轮询比较',
    '| 方式 | 延迟 | 开销 |\n| --- | --- | --- |\n'
    '| 短轮询 | 高 | 大量空请求 |\n'

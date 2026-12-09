@@ -62,13 +62,46 @@ FIN | RSV | opcode | MASK | payload len | masking key | payload
 
 ## 三、线上常见问题
 
-- 代理不支持 Upgrade，握手失败；
-- 反向代理读超时太短，长连接被断开；
-- NAT 超时导致「假在线」；
-- 消息无序号，重连后无法续传。
+- 代理不支持 `Upgrade`，握手直接失败（返回 200 而不是 101）；
+- **反向代理读超时太短**，空闲的长连接被单方面切断；
+- NAT 超时导致「假在线」——两端 TCP 状态都是 ESTABLISHED，中间早断了；
+- 消息无序号，重连后无法续传，用户看到消息丢失。
 
-> [!NOTE] 心跳要双向
-> 服务端发 Ping、客户端回 Pong；同时客户端也应有超时检测。
+<figure class="fig">
+<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 2：反向代理的读超时会单方面切断空闲的 WebSocket 长连接">
+<text class="th" x="380" y="34" text-anchor="middle">最常见的 WebSocket 线上问题：代理读超时</text>
+<rect class="b1" x="40" y="60" width="160" height="46" rx="9"/>
+<text class="ts" x="120" y="83" text-anchor="middle" dominant-baseline="middle">客户端</text>
+<line class="l" x1="200" y1="83" x2="240" y2="83" marker-end="url(#arr)"/>
+<rect class="b3" x="240" y="60" width="200" height="46" rx="9"/>
+<text class="tb" x="340" y="76" text-anchor="middle" dominant-baseline="middle">反向代理</text>
+<text class="tm" x="340" y="96" text-anchor="middle" dominant-baseline="middle">read timeout 60s</text>
+<line class="l" x1="440" y1="83" x2="490" y2="83" marker-end="url(#arr)"/>
+<rect class="b2" x="490" y="60" width="160" height="46" rx="9"/>
+<text class="ts" x="570" y="83" text-anchor="middle" dominant-baseline="middle">应用服务</text>
+<line class="la" x1="340" y1="106" x2="340" y2="134" marker-end="url(#arr-a)"/>
+<text class="ta" x="340" y="150" text-anchor="middle">60 秒没有数据就断开</text>
+<rect class="bg" x="40" y="170" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="188" text-anchor="middle" dominant-baseline="middle">业务空闲期超过 60 秒，代理单方面断开，两端都不知道</text>
+<text class="ts" x="380" y="208" text-anchor="middle" dominant-baseline="middle">心跳间隔必须小于代理超时；同时把代理超时配到大于心跳</text>
+</svg>
+<figcaption>图 2：长连接断在中间，两端的 TCP 状态都还是 ESTABLISHED</figcaption>
+</figure>
+
+第二条是最常见的：Nginx 的 `proxy_read_timeout` 默认 60 秒，业务空闲超过这个时长，代理就关掉连接，而**两端的应用都不会立刻知道**。
+
+```nginx
+location /ws {
+    proxy_pass http://backend;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 300s;        # 要大于心跳间隔
+}
+```
+
+> [!NOTE] 心跳要双向，且间隔要卡在中间
+> 服务端发 Ping、客户端回 Pong，同时客户端自己也要有超时检测。心跳间隔必须**小于**链路上最短的那个超时（代理、NAT、防火墙取最小值），否则等于没配。
 
 ## 四、与 HTTP 长轮询比较
 

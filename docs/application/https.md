@@ -52,11 +52,40 @@ TLS 1.3 减少往返，并把密钥交换提前，握手更快也更安全。
 
 ## 二、证书校验失败常见原因
 
-- 域名不匹配（证书是 www 但访问 apex）；
-- 链不完整（缺中间证书）；
+- **域名不匹配**（证书签的是 www 但访问了 apex，或缺少 SAN 条目）；
+- **链不完整**（缺中间证书）；
 - 已过期或未生效；
 - 自签名或私有 CA 不在信任库；
-- 系统时间错误。
+- **系统时间错误**（客户端时间偏差大会把有效证书判成过期）。
+
+<figure class="fig">
+<svg viewBox="0 0 760 250" class="dg" role="img" aria-label="图 2：证书链由叶子、中间 CA 与根 CA 组成，服务器必须发送中间证书">
+<text class="th" x="380" y="34" text-anchor="middle">证书链：服务器必须把中间证书一起发</text>
+<rect class="b1" x="40" y="60" width="180" height="46" rx="9"/>
+<text class="tb" x="130" y="76" text-anchor="middle" dominant-baseline="middle">叶子证书</text>
+<text class="ts" x="130" y="96" text-anchor="middle" dominant-baseline="middle">example.com</text>
+<line class="l" x1="220" y1="83" x2="260" y2="83" marker-end="url(#arr)"/>
+<rect class="b3" x="260" y="60" width="180" height="46" rx="9"/>
+<text class="tb" x="350" y="76" text-anchor="middle" dominant-baseline="middle">中间 CA</text>
+<text class="ts" x="350" y="96" text-anchor="middle" dominant-baseline="middle">服务器要发这个</text>
+<line class="l" x1="440" y1="83" x2="480" y2="83" marker-end="url(#arr)"/>
+<rect class="b2" x="480" y="60" width="180" height="46" rx="9"/>
+<text class="tb" x="570" y="76" text-anchor="middle" dominant-baseline="middle">根 CA</text>
+<text class="ts" x="570" y="96" text-anchor="middle" dominant-baseline="middle">已在系统信任库</text>
+<text class="ta" x="380" y="146" text-anchor="middle">漏发中间证书 → 部分客户端报「证书链不完整」</text>
+<rect class="bg" x="40" y="166" width="680" height="56" rx="9"/>
+<text class="ts" x="380" y="186" text-anchor="middle" dominant-baseline="middle">浏览器可能缓存过中间证书而「看起来正常」，curl 和移动端则直接失败</text>
+<text class="ts" x="380" y="208" text-anchor="middle" dominant-baseline="middle">用 openssl s_client -showcerts 确认服务器发了几张</text>
+</svg>
+<figcaption>图 2：根证书在客户端，中间证书要你自己带上</figcaption>
+</figure>
+
+第二条最容易漏，因为它**只在部分客户端上出错**：浏览器可能之前访问别的站点时缓存过同一张中间证书，于是显示正常；而 `curl`、Java 客户端、移动端没有这层缓存，直接报链不完整。「浏览器能开、接口调不通」十有八九是这个。
+
+```bash
+# 看服务器实际发了几张证书
+openssl s_client -connect example.com:443 -servername example.com -showcerts </dev/null
+```
 
 ## 三、OCSP 与吊销
 
