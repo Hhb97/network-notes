@@ -2,6 +2,115 @@
 """补充 4 篇性能、工程与案例专题。"""
 from pagegen import write, fig
 
+# 页内第二张图：手写 SVG（pagegen.fig 只支持单行方块流程图）。
+# 注意 <figure> 内部不能有空行，check.py 会校验。
+FIG_EBPF_HOOKS = '''<figure class="fig">
+<svg viewBox="0 0 760 240" class="dg" role="img" aria-label="图 2：eBPF 可以挂在多个层次，而 tcpdump 只能在协议栈一处抓包">
+<text class="th" x="380" y="34" text-anchor="middle">eBPF 能挂在哪，tcpdump 只能看一处</text>
+<rect class="b1" x="40" y="70" width="130" height="46" rx="9"/>
+<text class="tb" x="105" y="86" text-anchor="middle" dominant-baseline="middle">应用</text>
+<text class="ts" x="105" y="106" text-anchor="middle" dominant-baseline="middle">syscall</text>
+<rect class="b2" x="190" y="70" width="150" height="46" rx="9"/>
+<text class="tb" x="265" y="86" text-anchor="middle" dominant-baseline="middle">socket 层</text>
+<text class="ts" x="265" y="106" text-anchor="middle" dominant-baseline="middle">按进程聚合</text>
+<text class="ts" x="435" y="60" text-anchor="middle">tcpdump 只在这里</text>
+<rect class="b3" x="360" y="70" width="150" height="46" rx="9"/>
+<text class="tb" x="435" y="86" text-anchor="middle" dominant-baseline="middle">TCP/IP 栈</text>
+<text class="ts" x="435" y="106" text-anchor="middle" dominant-baseline="middle">重传 / RTT</text>
+<rect class="b5" x="530" y="70" width="190" height="46" rx="9"/>
+<text class="tb" x="625" y="86" text-anchor="middle" dominant-baseline="middle">网卡驱动 XDP</text>
+<text class="ts" x="625" y="106" text-anchor="middle" dominant-baseline="middle">最早的丢弃点</text>
+<line class="la" x1="265" y1="116" x2="265" y2="140" marker-end="url(#arr-a)"/>
+<line class="la" x1="435" y1="116" x2="435" y2="140" marker-end="url(#arr-a)"/>
+<line class="la" x1="625" y1="116" x2="625" y2="140" marker-end="url(#arr-a)"/>
+<text class="ta" x="435" y="158" text-anchor="middle">eBPF 这三处都能挂</text>
+<rect class="bg" x="40" y="172" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="190" text-anchor="middle" dominant-baseline="middle">eBPF 能按进程、容器、服务标签聚合，tcpdump 只有五元组</text>
+<text class="ts" x="380" y="210" text-anchor="middle" dominant-baseline="middle">代价是需要较新内核；先用 bcc / bpftrace 的现成工具，别一上来自己写</text>
+</svg>
+<figcaption>图 2：挂载点越靠上，越知道"是谁"；越靠下，越知道"丢在哪"</figcaption>
+</figure>'''
+
+FIG_SHAPE_POLICE = '''<figure class="fig">
+<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 2：整形把超额流量排队，监管把超额流量直接丢弃">
+<text class="th" x="380" y="34" text-anchor="middle">整形 vs 监管：一个排队，一个直接丢</text>
+<rect class="bg" x="40" y="56" width="330" height="110" rx="10"/>
+<text class="th" x="205" y="76" text-anchor="middle">Shaping 整形</text>
+<rect class="b2" x="60" y="90" width="290" height="30" rx="7"/>
+<text class="ts" x="205" y="105" text-anchor="middle" dominant-baseline="middle">超出的包进队列等</text>
+<rect class="b2" x="60" y="128" width="290" height="30" rx="7"/>
+<text class="ts" x="205" y="143" text-anchor="middle" dominant-baseline="middle">延迟上升，不丢包</text>
+<rect class="bg" x="390" y="56" width="330" height="110" rx="10"/>
+<text class="th" x="555" y="76" text-anchor="middle">Policing 监管</text>
+<rect class="b4" x="410" y="90" width="290" height="30" rx="7"/>
+<text class="ts" x="555" y="105" text-anchor="middle" dominant-baseline="middle">超出的包直接丢</text>
+<rect class="b4" x="410" y="128" width="290" height="30" rx="7"/>
+<text class="ts" x="555" y="143" text-anchor="middle" dominant-baseline="middle">延迟不变，丢包率升</text>
+<rect class="bg" x="40" y="178" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="196" text-anchor="middle" dominant-baseline="middle">对 TCP：整形让它自然降速，监管会触发重传甚至超时</text>
+<text class="ts" x="380" y="216" text-anchor="middle" dominant-baseline="middle">入向只能监管（包已经到了），出向两者都可以</text>
+</svg>
+<figcaption>图 2：选哪个，取决于你愿意付延迟还是付丢包</figcaption>
+</figure>'''
+
+FIG_CONTAINER_PATH = '''<figure class="fig">
+<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 2：容器出网经过 veth、网桥、宿主转发与 SNAT">
+<text class="th" x="380" y="34" text-anchor="middle">容器出网的完整路径</text>
+<rect class="b1" x="30" y="70" width="120" height="46" rx="9"/>
+<text class="tb" x="90" y="86" text-anchor="middle" dominant-baseline="middle">容器 eth0</text>
+<text class="ts" x="90" y="106" text-anchor="middle" dominant-baseline="middle">私有 IP</text>
+<line class="l" x1="150" y1="93" x2="170" y2="93" marker-end="url(#arr)"/>
+<rect class="b2" x="170" y="70" width="120" height="46" rx="9"/>
+<text class="tb" x="230" y="86" text-anchor="middle" dominant-baseline="middle">veth 对</text>
+<text class="ts" x="230" y="106" text-anchor="middle" dominant-baseline="middle">跨 netns</text>
+<line class="l" x1="290" y1="93" x2="310" y2="93" marker-end="url(#arr)"/>
+<rect class="b3" x="310" y="70" width="120" height="46" rx="9"/>
+<text class="tb" x="370" y="86" text-anchor="middle" dominant-baseline="middle">网桥 br0</text>
+<text class="ts" x="370" y="106" text-anchor="middle" dominant-baseline="middle">二层转发</text>
+<line class="l" x1="430" y1="93" x2="450" y2="93" marker-end="url(#arr)"/>
+<rect class="b5" x="450" y="70" width="130" height="46" rx="9"/>
+<text class="tb" x="515" y="86" text-anchor="middle" dominant-baseline="middle">宿主转发</text>
+<text class="ts" x="515" y="106" text-anchor="middle" dominant-baseline="middle">ip_forward</text>
+<line class="la" x1="580" y1="93" x2="600" y2="93" marker-end="url(#arr-a)"/>
+<rect class="b4" x="600" y="70" width="130" height="46" rx="9"/>
+<text class="tb" x="665" y="86" text-anchor="middle" dominant-baseline="middle">SNAT</text>
+<text class="ts" x="665" y="106" text-anchor="middle" dominant-baseline="middle">MASQUERADE</text>
+<text class="ta" x="380" y="152" text-anchor="middle">每条连接都要在 conntrack 里记一条</text>
+<rect class="bg" x="40" y="168" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="186" text-anchor="middle" dominant-baseline="middle">大量短连接会打满 conntrack 表，dmesg 里出现 table full</text>
+<text class="ts" x="380" y="206" text-anchor="middle" dominant-baseline="middle">容器销毁后 NAT 规则和 conntrack 条目也要清，否则会残留</text>
+</svg>
+<figcaption>图 2：容器网络的每一跳都可能是故障点，conntrack 最容易被忽略</figcaption>
+</figure>'''
+
+FIG_INCIDENT_TIMELINE = '''<figure class="fig">
+<svg viewBox="0 0 760 240" class="dg" role="img" aria-label="图 2：故障时间线上的五个节点，以及 MTTD 与 MTTR 两段">
+<text class="th" x="380" y="34" text-anchor="middle">复盘时间线：两个指标决定改进方向</text>
+<rect class="b4" x="50" y="70" width="120" height="40" rx="8"/>
+<text class="ts" x="110" y="90" text-anchor="middle" dominant-baseline="middle">故障发生</text>
+<rect class="b3" x="200" y="70" width="120" height="40" rx="8"/>
+<text class="ts" x="260" y="90" text-anchor="middle" dominant-baseline="middle">告警触发</text>
+<rect class="b3" x="350" y="70" width="120" height="40" rx="8"/>
+<text class="ts" x="410" y="90" text-anchor="middle" dominant-baseline="middle">定位根因</text>
+<rect class="b2" x="500" y="70" width="120" height="40" rx="8"/>
+<text class="ts" x="560" y="90" text-anchor="middle" dominant-baseline="middle">缓解生效</text>
+<rect class="b2" x="640" y="70" width="100" height="40" rx="8"/>
+<text class="ts" x="690" y="90" text-anchor="middle" dominant-baseline="middle">完全恢复</text>
+<line class="l" x1="60" y1="140" x2="720" y2="140"/>
+<line class="ld" x1="110" y1="110" x2="110" y2="140"/>
+<line class="ld" x1="260" y1="110" x2="260" y2="140"/>
+<line class="ld" x1="410" y1="110" x2="410" y2="140"/>
+<line class="ld" x1="560" y1="110" x2="560" y2="140"/>
+<line class="ld" x1="690" y1="110" x2="690" y2="140"/>
+<line class="la" x1="110" y1="158" x2="260" y2="158" marker-end="url(#arr-a)"/>
+<text class="ts" x="185" y="174" text-anchor="middle">MTTD 发现耗时</text>
+<line class="la" x1="260" y1="190" x2="690" y2="190" marker-end="url(#arr-a)"/>
+<text class="ts" x="475" y="206" text-anchor="middle">MTTR 恢复耗时</text>
+<text class="ta" x="380" y="230" text-anchor="middle">MTTD 长 → 补监控；MTTR 长 → 补预案与自动化</text>
+</svg>
+<figcaption>图 2：两段时间指向两类完全不同的改进</figcaption>
+</figure>'''
+
 write(
  'perf/ebpf','深入',['eBPF','可观测','tcpdump','内核','追踪'],
  'eBPF 与网络观测：在内核里安全地采集连接、重传与延迟数据，弥补抓包与日志的盲区。',
@@ -15,7 +124,13 @@ write(
    '- 重传、乱序、RTT、丢包位置；\n'
    '- 每个 socket 的字节数与延迟；\n'
    '- DNS 查询耗时与错误。\n\n'
-   '这些指标可按进程、容器、服务标签聚合，这是传统 tcpdump 很难做到的。'),
+   '这些指标可按进程、容器、服务标签聚合，这是传统 tcpdump 很难做到的。\n\n'
+   + FIG_EBPF_HOOKS + '\n\n'
+   '差别的根源是**挂载位置**：tcpdump 只能在协议栈一处抓包，拿到的是五元组；'
+   'eBPF 可以挂在 socket 层（知道是哪个进程、哪个容器）、协议栈（看重传和 RTT）、'
+   '乃至网卡驱动的 XDP（在最早的位置丢弃）。\n\n'
+   '所以它能回答 tcpdump 回答不了的问题，比如「**哪个容器**在疯狂重连」'
+   '——这在共享宿主机、几百个容器的环境里几乎是唯一可行的办法。'),
   ('## 二、常用工具',
    '| 工具 | 用途 |\n| --- | --- |\n'
    '| bpftrace | 单行脚本快速观测 |\n'
@@ -80,7 +195,13 @@ write(
    '1. **分类**：按五元组、端口或应用识别流量；\n'
    '2. **标记**：写 DSCP（IP 头）或 802.1p（VLAN 标签）；\n'
    '3. **整形/监管**：限制速率（shaping 排队，policing 直接丢）；\n'
-   '4. **拥塞管理**：队列调度与主动丢弃。'),
+   '4. **拥塞管理**：队列调度与主动丢弃。\n\n'
+   + FIG_SHAPE_POLICE + '\n\n'
+   '第 3 步里这两个最容易混：**整形**把超额的包排进队列慢慢发，代价是延迟上升；'
+   '**监管**直接把超额的包丢掉，延迟不变但丢包率升。\n\n'
+   '对 TCP 来说差别很大——整形让发送方因为 RTT 变长而自然降速，比较温和；'
+   '监管制造的丢包会触发重传甚至超时重置窗口，吞吐波动更剧烈。'
+   '另外**入方向只能监管**（包已经到了，排队也没用），出方向两者都可以。'),
   ('## 二、调度算法',
    '| 算法 | 特点 |\n| --- | --- |\n'
    '| FIFO | 简单，无区分 |\n'
@@ -153,7 +274,17 @@ write(
    'veth 两端分别在宿主与容器的 Namespace；网桥把它们连成二层网络。'),
   ('## 三、出网与 DNAT',
    '容器访问公网常经过：veth → 网桥 → 宿主转发 → SNAT（MASQUERADE）。\n\n'
-   '> [!CAUTION] conntrack 与 MASQUERADE\n> 大量短连接会占满 conntrack 表；容器 NAT 规则也要随生命周期清理。'),
+   + FIG_CONTAINER_PATH + '\n\n'
+   '这条链路上每一跳都可能是故障点，但最容易被忽略的是 **conntrack**：'
+   'MASQUERADE 依赖连接跟踪才能把回包还原到正确的容器，所以**每条连接都要在表里占一个条目**。\n\n'
+   '```bash\n'
+   'sysctl net.netfilter.nf_conntrack_count   # 当前条目数\n'
+   'sysctl net.netfilter.nf_conntrack_max     # 上限\n'
+   'dmesg | grep -i "conntrack table full"    # 满了会在这里报\n'
+   '```\n\n'
+   '> [!CAUTION] 表满的现象是「新连接随机失败」\n'
+   '> 已建立的连接不受影响，只有新连接建不起来，而且是随机的——这让它看起来像网络抖动而不是资源耗尽。'
+   '大量短连接的容器环境要把 `nf_conntrack_count` 做成监控指标。'),
   ('## 四、K8s 网络模型',
    'Kubernetes 要求：Pod 之间无需 NAT 即可通信。常见实现：\n\n'
    '- **Overlay（VXLAN）**：封装跨节点流量；\n'
@@ -223,7 +354,15 @@ write(
    '- 关键指标截图与命令输出；\n'
    '- 被排除的假设；\n'
    '- 根因与直接修复；\n'
-   '- 防复发项（监控、告警、测试、文档）。'),
+   '- 防复发项（监控、告警、测试、文档）。\n\n'
+   + FIG_INCIDENT_TIMELINE + '\n\n'
+   '时间线不只是记叙，它能直接指出该改什么：\n\n'
+   '- **MTTD（发现耗时）长** → 问题在监控和告警。故障已经发生了十几分钟才有人知道，'
+   '再快的处置也救不回来；\n'
+   '- **MTTR（恢复耗时）长** → 问题在预案和自动化。知道了却修得慢，说明缺可执行的回滚/切换手段。\n\n'
+   '> [!TIP] 「被排除的假设」是报告里最有价值的一段\n'
+   '> 它记录的是**走过的弯路**。下次同类现象出现时，这段能让人直接跳过那些已经验证过不是原因的方向——'
+   '比根因本身更能节省时间。'),
  ],
  fig([(25,66,125,44,'现象','用户可感知','b1'),(175,66,125,44,'证据','命令/抓包','b2'),
       (325,66,125,44,'假设','分层排查','b3'),(475,66,125,44,'验证','最小实验','b5'),

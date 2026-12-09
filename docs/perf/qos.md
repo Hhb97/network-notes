@@ -19,6 +19,32 @@ summary: QoS 与队列调度：分类、标记、整形与拥塞管理，理解�
 4. **拥塞管理**：队列调度与主动丢弃。
 
 <figure class="fig">
+<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 2：整形把超额流量排队，监管把超额流量直接丢弃">
+<text class="th" x="380" y="34" text-anchor="middle">整形 vs 监管：一个排队，一个直接丢</text>
+<rect class="bg" x="40" y="56" width="330" height="110" rx="10"/>
+<text class="th" x="205" y="76" text-anchor="middle">Shaping 整形</text>
+<rect class="b2" x="60" y="90" width="290" height="30" rx="7"/>
+<text class="ts" x="205" y="105" text-anchor="middle" dominant-baseline="middle">超出的包进队列等</text>
+<rect class="b2" x="60" y="128" width="290" height="30" rx="7"/>
+<text class="ts" x="205" y="143" text-anchor="middle" dominant-baseline="middle">延迟上升，不丢包</text>
+<rect class="bg" x="390" y="56" width="330" height="110" rx="10"/>
+<text class="th" x="555" y="76" text-anchor="middle">Policing 监管</text>
+<rect class="b4" x="410" y="90" width="290" height="30" rx="7"/>
+<text class="ts" x="555" y="105" text-anchor="middle" dominant-baseline="middle">超出的包直接丢</text>
+<rect class="b4" x="410" y="128" width="290" height="30" rx="7"/>
+<text class="ts" x="555" y="143" text-anchor="middle" dominant-baseline="middle">延迟不变，丢包率升</text>
+<rect class="bg" x="40" y="178" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="196" text-anchor="middle" dominant-baseline="middle">对 TCP：整形让它自然降速，监管会触发重传甚至超时</text>
+<text class="ts" x="380" y="216" text-anchor="middle" dominant-baseline="middle">入向只能监管（包已经到了），出向两者都可以</text>
+</svg>
+<figcaption>图 2：选哪个，取决于你愿意付延迟还是付丢包</figcaption>
+</figure>
+
+第 3 步里这两个最容易混：**整形**把超额的包排进队列慢慢发，代价是延迟上升；**监管**直接把超额的包丢掉，延迟不变但丢包率升。
+
+对 TCP 来说差别很大——整形让发送方因为 RTT 变长而自然降速，比较温和；监管制造的丢包会触发重传甚至超时重置窗口，吞吐波动更剧烈。另外**入方向只能监管**（包已经到了，排队也没用），出方向两者都可以。
+
+<figure class="fig">
 <svg viewBox="0 0 760 210" class="dg" role="img" aria-label="图 1：QoS 从分类到出队的完整链路">
 <text class="ts" x="380" y="24" text-anchor="middle">QoS 是资源分配策略</text>
 <rect class="b1" x="25" y="66" width="125" height="44" rx="9"/>

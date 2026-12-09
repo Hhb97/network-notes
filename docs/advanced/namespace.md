@@ -63,8 +63,46 @@ veth 两端分别在宿主与容器的 Namespace；网桥把它们连成二层�
 
 容器访问公网常经过：veth → 网桥 → 宿主转发 → SNAT（MASQUERADE）。
 
-> [!CAUTION] conntrack 与 MASQUERADE
-> 大量短连接会占满 conntrack 表；容器 NAT 规则也要随生命周期清理。
+<figure class="fig">
+<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 2：容器出网经过 veth、网桥、宿主转发与 SNAT">
+<text class="th" x="380" y="34" text-anchor="middle">容器出网的完整路径</text>
+<rect class="b1" x="30" y="70" width="120" height="46" rx="9"/>
+<text class="tb" x="90" y="86" text-anchor="middle" dominant-baseline="middle">容器 eth0</text>
+<text class="ts" x="90" y="106" text-anchor="middle" dominant-baseline="middle">私有 IP</text>
+<line class="l" x1="150" y1="93" x2="170" y2="93" marker-end="url(#arr)"/>
+<rect class="b2" x="170" y="70" width="120" height="46" rx="9"/>
+<text class="tb" x="230" y="86" text-anchor="middle" dominant-baseline="middle">veth 对</text>
+<text class="ts" x="230" y="106" text-anchor="middle" dominant-baseline="middle">跨 netns</text>
+<line class="l" x1="290" y1="93" x2="310" y2="93" marker-end="url(#arr)"/>
+<rect class="b3" x="310" y="70" width="120" height="46" rx="9"/>
+<text class="tb" x="370" y="86" text-anchor="middle" dominant-baseline="middle">网桥 br0</text>
+<text class="ts" x="370" y="106" text-anchor="middle" dominant-baseline="middle">二层转发</text>
+<line class="l" x1="430" y1="93" x2="450" y2="93" marker-end="url(#arr)"/>
+<rect class="b5" x="450" y="70" width="130" height="46" rx="9"/>
+<text class="tb" x="515" y="86" text-anchor="middle" dominant-baseline="middle">宿主转发</text>
+<text class="ts" x="515" y="106" text-anchor="middle" dominant-baseline="middle">ip_forward</text>
+<line class="la" x1="580" y1="93" x2="600" y2="93" marker-end="url(#arr-a)"/>
+<rect class="b4" x="600" y="70" width="130" height="46" rx="9"/>
+<text class="tb" x="665" y="86" text-anchor="middle" dominant-baseline="middle">SNAT</text>
+<text class="ts" x="665" y="106" text-anchor="middle" dominant-baseline="middle">MASQUERADE</text>
+<text class="ta" x="380" y="152" text-anchor="middle">每条连接都要在 conntrack 里记一条</text>
+<rect class="bg" x="40" y="168" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="186" text-anchor="middle" dominant-baseline="middle">大量短连接会打满 conntrack 表，dmesg 里出现 table full</text>
+<text class="ts" x="380" y="206" text-anchor="middle" dominant-baseline="middle">容器销毁后 NAT 规则和 conntrack 条目也要清，否则会残留</text>
+</svg>
+<figcaption>图 2：容器网络的每一跳都可能是故障点，conntrack 最容易被忽略</figcaption>
+</figure>
+
+这条链路上每一跳都可能是故障点，但最容易被忽略的是 **conntrack**：MASQUERADE 依赖连接跟踪才能把回包还原到正确的容器，所以**每条连接都要在表里占一个条目**。
+
+```bash
+sysctl net.netfilter.nf_conntrack_count   # 当前条目数
+sysctl net.netfilter.nf_conntrack_max     # 上限
+dmesg | grep -i "conntrack table full"    # 满了会在这里报
+```
+
+> [!CAUTION] 表满的现象是「新连接随机失败」
+> 已建立的连接不受影响，只有新连接建不起来，而且是随机的——这让它看起来像网络抖动而不是资源耗尽。大量短连接的容器环境要把 `nf_conntrack_count` 做成监控指标。
 
 ## 四、K8s 网络模型
 

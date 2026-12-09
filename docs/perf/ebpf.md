@@ -21,6 +21,37 @@ summary: eBPF 与网络观测：在内核里安全地采集连接、重传与延
 这些指标可按进程、容器、服务标签聚合，这是传统 tcpdump 很难做到的。
 
 <figure class="fig">
+<svg viewBox="0 0 760 240" class="dg" role="img" aria-label="图 2：eBPF 可以挂在多个层次，而 tcpdump 只能在协议栈一处抓包">
+<text class="th" x="380" y="34" text-anchor="middle">eBPF 能挂在哪，tcpdump 只能看一处</text>
+<rect class="b1" x="40" y="70" width="130" height="46" rx="9"/>
+<text class="tb" x="105" y="86" text-anchor="middle" dominant-baseline="middle">应用</text>
+<text class="ts" x="105" y="106" text-anchor="middle" dominant-baseline="middle">syscall</text>
+<rect class="b2" x="190" y="70" width="150" height="46" rx="9"/>
+<text class="tb" x="265" y="86" text-anchor="middle" dominant-baseline="middle">socket 层</text>
+<text class="ts" x="265" y="106" text-anchor="middle" dominant-baseline="middle">按进程聚合</text>
+<text class="ts" x="435" y="60" text-anchor="middle">tcpdump 只在这里</text>
+<rect class="b3" x="360" y="70" width="150" height="46" rx="9"/>
+<text class="tb" x="435" y="86" text-anchor="middle" dominant-baseline="middle">TCP/IP 栈</text>
+<text class="ts" x="435" y="106" text-anchor="middle" dominant-baseline="middle">重传 / RTT</text>
+<rect class="b5" x="530" y="70" width="190" height="46" rx="9"/>
+<text class="tb" x="625" y="86" text-anchor="middle" dominant-baseline="middle">网卡驱动 XDP</text>
+<text class="ts" x="625" y="106" text-anchor="middle" dominant-baseline="middle">最早的丢弃点</text>
+<line class="la" x1="265" y1="116" x2="265" y2="140" marker-end="url(#arr-a)"/>
+<line class="la" x1="435" y1="116" x2="435" y2="140" marker-end="url(#arr-a)"/>
+<line class="la" x1="625" y1="116" x2="625" y2="140" marker-end="url(#arr-a)"/>
+<text class="ta" x="435" y="158" text-anchor="middle">eBPF 这三处都能挂</text>
+<rect class="bg" x="40" y="172" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="190" text-anchor="middle" dominant-baseline="middle">eBPF 能按进程、容器、服务标签聚合，tcpdump 只有五元组</text>
+<text class="ts" x="380" y="210" text-anchor="middle" dominant-baseline="middle">代价是需要较新内核；先用 bcc / bpftrace 的现成工具，别一上来自己写</text>
+</svg>
+<figcaption>图 2：挂载点越靠上，越知道"是谁"；越靠下，越知道"丢在哪"</figcaption>
+</figure>
+
+差别的根源是**挂载位置**：tcpdump 只能在协议栈一处抓包，拿到的是五元组；eBPF 可以挂在 socket 层（知道是哪个进程、哪个容器）、协议栈（看重传和 RTT）、乃至网卡驱动的 XDP（在最早的位置丢弃）。
+
+所以它能回答 tcpdump 回答不了的问题，比如「**哪个容器**在疯狂重连」——这在共享宿主机、几百个容器的环境里几乎是唯一可行的办法。
+
+<figure class="fig">
 <svg viewBox="0 0 760 210" class="dg" role="img" aria-label="图 1：eBPF 从内核事件到可观测指标的链路">
 <text class="ts" x="380" y="24" text-anchor="middle">eBPF 让网络观测进入进程上下文</text>
 <rect class="b1" x="25" y="66" width="125" height="44" rx="9"/>

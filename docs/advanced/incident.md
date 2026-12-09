@@ -79,6 +79,42 @@ summary: 三个真实感的网络故障案例：大包不通、连接数暴涨�
 - 根因与直接修复；
 - 防复发项（监控、告警、测试、文档）。
 
+<figure class="fig">
+<svg viewBox="0 0 760 240" class="dg" role="img" aria-label="图 2：故障时间线上的五个节点，以及 MTTD 与 MTTR 两段">
+<text class="th" x="380" y="34" text-anchor="middle">复盘时间线：两个指标决定改进方向</text>
+<rect class="b4" x="50" y="70" width="120" height="40" rx="8"/>
+<text class="ts" x="110" y="90" text-anchor="middle" dominant-baseline="middle">故障发生</text>
+<rect class="b3" x="200" y="70" width="120" height="40" rx="8"/>
+<text class="ts" x="260" y="90" text-anchor="middle" dominant-baseline="middle">告警触发</text>
+<rect class="b3" x="350" y="70" width="120" height="40" rx="8"/>
+<text class="ts" x="410" y="90" text-anchor="middle" dominant-baseline="middle">定位根因</text>
+<rect class="b2" x="500" y="70" width="120" height="40" rx="8"/>
+<text class="ts" x="560" y="90" text-anchor="middle" dominant-baseline="middle">缓解生效</text>
+<rect class="b2" x="640" y="70" width="100" height="40" rx="8"/>
+<text class="ts" x="690" y="90" text-anchor="middle" dominant-baseline="middle">完全恢复</text>
+<line class="l" x1="60" y1="140" x2="720" y2="140"/>
+<line class="ld" x1="110" y1="110" x2="110" y2="140"/>
+<line class="ld" x1="260" y1="110" x2="260" y2="140"/>
+<line class="ld" x1="410" y1="110" x2="410" y2="140"/>
+<line class="ld" x1="560" y1="110" x2="560" y2="140"/>
+<line class="ld" x1="690" y1="110" x2="690" y2="140"/>
+<line class="la" x1="110" y1="158" x2="260" y2="158" marker-end="url(#arr-a)"/>
+<text class="ts" x="185" y="174" text-anchor="middle">MTTD 发现耗时</text>
+<line class="la" x1="260" y1="190" x2="690" y2="190" marker-end="url(#arr-a)"/>
+<text class="ts" x="475" y="206" text-anchor="middle">MTTR 恢复耗时</text>
+<text class="ta" x="380" y="230" text-anchor="middle">MTTD 长 → 补监控；MTTR 长 → 补预案与自动化</text>
+</svg>
+<figcaption>图 2：两段时间指向两类完全不同的改进</figcaption>
+</figure>
+
+时间线不只是记叙，它能直接指出该改什么：
+
+- **MTTD（发现耗时）长** → 问题在监控和告警。故障已经发生了十几分钟才有人知道，再快的处置也救不回来；
+- **MTTR（恢复耗时）长** → 问题在预案和自动化。知道了却修得慢，说明缺可执行的回滚/切换手段。
+
+> [!TIP] 「被排除的假设」是报告里最有价值的一段
+> 它记录的是**走过的弯路**。下次同类现象出现时，这段能让人直接跳过那些已经验证过不是原因的方向——比根因本身更能节省时间。
+
 ## 例子：案例 A 的证据链
 
 ```text
