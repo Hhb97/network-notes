@@ -51,9 +51,29 @@ BDP = 12.5 MB/s × 0.05 s ≈ 0.625 MB
 
 ## 二、bufferbloat
 
-路由器缓冲为了吞突发而做大，但在持续拥塞时队列长期不空，包在队列里等很久。
+路由器缓冲为了吸收突发而做大，但在**持续**拥塞时队列长期不空，包在队列里一等就是几百毫秒。
 
-表现：下载时 ping 延迟从 20 ms 涨到 500 ms。带宽可能很高，但交互体验很差。
+<figure class="fig">
+<svg viewBox="0 0 760 240" class="dg" role="img" aria-label="图 2：满速下载时 ping 从 20 毫秒涨到 500 毫秒，带宽正常但延迟崩溃">
+<text class="th" x="380" y="34" text-anchor="middle">bufferbloat：带宽没问题，延迟塌了</text>
+<text class="ts" x="40" y="77" dominant-baseline="middle">空闲时</text>
+<rect class="b2" x="150" y="60" width="200" height="34" rx="8"/>
+<text class="tm" x="250" y="77" text-anchor="middle" dominant-baseline="middle">ping 20 ms</text>
+<text class="ts" x="370" y="77" dominant-baseline="middle">正常</text>
+<text class="ts" x="40" y="137" dominant-baseline="middle">满速下载时</text>
+<rect class="b4" x="150" y="120" width="440" height="34" rx="8"/>
+<text class="tm" x="370" y="137" text-anchor="middle" dominant-baseline="middle">ping 500 ms</text>
+<text class="ta" x="610" y="137" dominant-baseline="middle">涨了 25 倍</text>
+<text class="ts" x="380" y="180" text-anchor="middle">带宽跑满了，但包在路由器队列里排了 480 ms</text>
+<rect class="bg" x="40" y="196" width="680" height="32" rx="9"/>
+<text class="ts" x="380" y="212" text-anchor="middle" dominant-baseline="middle">用 AQM（fq_codel / CAKE），或把发送速率限到略低于链路带宽</text>
+</svg>
+<figcaption>图 2：队列很深不是好事——它把丢包换成了延迟</figcaption>
+</figure>
+
+**带宽测出来很好看，体验却很差**——这正是 bufferbloat 的典型特征。深队列把本该发生的丢包变成了延迟，而 TCP 靠丢包判断拥塞，于是发送方迟迟不降速，队列越积越长。
+
+判断方法很简单：**一边满速下载，一边 ping 网关**。延迟涨到基线的数倍就基本可以确认。
 
 ## 三、缓解手段
 

@@ -73,10 +73,42 @@ Wireshark 的 `tcp.analysis.*` 系列能快速标出重传、乱序与零窗口�
 
 ## 四、抓包的影响
 
-抓包会占 CPU 与磁盘；高频场景要限制文件大小与时长。
+抓包会占 CPU 与磁盘；高频场景要用 `-C`/`-W` 限制单文件大小与轮转数量，并用 `-s` 限制每包截取长度。
+
+<figure class="fig">
+<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 2：tcpdump 的抓包点在内核协议栈，看到的是加密后的密文">
+<text class="th" x="380" y="34" text-anchor="middle">tcpdump 抓的是内核，不是网线</text>
+<rect class="b1" x="40" y="70" width="150" height="46" rx="9"/>
+<text class="tb" x="115" y="86" text-anchor="middle" dominant-baseline="middle">应用</text>
+<text class="ts" x="115" y="106" text-anchor="middle" dominant-baseline="middle">明文</text>
+<line class="l" x1="190" y1="93" x2="210" y2="93" marker-end="url(#arr)"/>
+<rect class="b5" x="210" y="70" width="160" height="46" rx="9"/>
+<text class="tb" x="290" y="86" text-anchor="middle" dominant-baseline="middle">TLS 加密</text>
+<text class="ts" x="290" y="106" text-anchor="middle" dominant-baseline="middle">这之后是密文</text>
+<line class="l" x1="370" y1="93" x2="390" y2="93" marker-end="url(#arr)"/>
+<rect class="b3" x="390" y="70" width="160" height="46" rx="9"/>
+<text class="tb" x="470" y="86" text-anchor="middle" dominant-baseline="middle">内核 TCP/IP</text>
+<text class="ts" x="470" y="106" text-anchor="middle" dominant-baseline="middle">tcpdump 在这</text>
+<line class="l" x1="550" y1="93" x2="570" y2="93" marker-end="url(#arr)"/>
+<rect class="b" x="570" y="70" width="150" height="46" rx="9"/>
+<text class="tb" x="645" y="86" text-anchor="middle" dominant-baseline="middle">网卡</text>
+<text class="ts" x="645" y="106" text-anchor="middle" dominant-baseline="middle">可能有卸载</text>
+<line class="la" x1="470" y1="116" x2="470" y2="140" marker-end="url(#arr-a)"/>
+<text class="ta" x="470" y="156" text-anchor="middle">抓包点</text>
+<rect class="bg" x="40" y="172" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="190" text-anchor="middle" dominant-baseline="middle">所以抓到的 HTTPS 是密文；要看明文得在应用侧或导出会话密钥</text>
+<text class="ts" x="380" y="210" text-anchor="middle" dominant-baseline="middle">网卡的 TSO/GRO 卸载会让抓到的包大小与线上实际不符</text>
+</svg>
+<figcaption>图 2：抓包位置决定了你能看到什么，也决定了你看不到什么</figcaption>
+</figure>
+
+抓包点在**内核协议栈**，这决定了两件事：
+
+- **HTTPS 抓到的是密文**。要看明文得在应用侧打日志，或让客户端导出 `SSLKEYLOGFILE` 再给 Wireshark 解密；
+- **本机抓包的包大小可能"失真"**。网卡的 TSO/GRO 卸载会把多个包合并后再交给内核，于是你会看到一个 60 KB 的"巨包"——线上实际发出的仍是一堆 MSS 大小的包。查 MTU 和分片问题时要注意这点，必要时临时关掉卸载：`ethtool -K eth0 gro off tso off`。
 
 > [!CAUTION] 抓包本身可能改变时序
-> 加打印或抓包会 slowed 应用，偶发竞态问题可能消失。必要时用镜像端口或 tap 设备旁路抓包。
+> 抓包和加日志都会让应用变慢，偶发竞态问题可能因此消失。必要时用交换机镜像端口或 tap 设备旁路抓，不干扰被测主机。
 
 ## 例子：判断连接为何失败
 

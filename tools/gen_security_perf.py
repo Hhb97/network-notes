@@ -2,6 +2,147 @@
 """生成「网络安全」3 篇 +「性能与排障」3 篇。"""
 from pagegen import write, fig
 
+# 页内第二张图：手写 SVG（pagegen.fig 只支持单行方块流程图）。
+# 注意 <figure> 内部不能有空行，check.py 会校验。
+FIG_NAT_TYPE = '''<figure class="fig">
+<svg viewBox="0 0 760 250" class="dg" role="img" aria-label="图 2：锥形 NAT 对所有目的地复用同一外部端口，对称 NAT 每个目的地换一个">
+<text class="th" x="380" y="34" text-anchor="middle">锥形 NAT 能打洞，对称 NAT 不能</text>
+<text class="ts" x="40" y="74" dominant-baseline="middle">锥形 NAT</text>
+<rect class="b1" x="150" y="56" width="130" height="36" rx="8"/>
+<text class="ts" x="215" y="74" text-anchor="middle" dominant-baseline="middle">内网 A:5000</text>
+<line class="l" x1="280" y1="74" x2="320" y2="74" marker-end="url(#arr)"/>
+<rect class="b2" x="320" y="56" width="160" height="36" rx="8"/>
+<text class="tm" x="400" y="74" text-anchor="middle" dominant-baseline="middle">1.2.3.4:40001</text>
+<text class="ts" x="500" y="74" dominant-baseline="middle">对任何目的地都用同一个端口</text>
+<text class="ts" x="40" y="152" dominant-baseline="middle">对称 NAT</text>
+<rect class="b1" x="150" y="134" width="130" height="36" rx="8"/>
+<text class="ts" x="215" y="152" text-anchor="middle" dominant-baseline="middle">内网 A:5000</text>
+<line class="la" x1="280" y1="146" x2="320" y2="130" marker-end="url(#arr-a)"/>
+<line class="la" x1="280" y1="158" x2="320" y2="174" marker-end="url(#arr-a)"/>
+<rect class="b4" x="320" y="112" width="160" height="36" rx="8"/>
+<text class="tm" x="400" y="130" text-anchor="middle" dominant-baseline="middle">发给 X 用 40001</text>
+<rect class="b4" x="320" y="156" width="160" height="36" rx="8"/>
+<text class="tm" x="400" y="174" text-anchor="middle" dominant-baseline="middle">发给 Y 用 40002</text>
+<text class="ts" x="500" y="152" dominant-baseline="middle">每个目的地一个新端口</text>
+<rect class="bg" x="40" y="206" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="223" text-anchor="middle" dominant-baseline="middle">打洞要先从第三方得知对方的外部端口；对称 NAT 下这个端口对别人无效</text>
+</svg>
+<figcaption>图 2：能不能打洞，取决于外部端口是否对所有目的地一致</figcaption>
+</figure>'''
+
+FIG_AMPLIFY = '''<figure class="fig">
+<svg viewBox="0 0 760 220" class="dg" role="img" aria-label="图 2：反射放大攻击，伪造源地址让开放服务把大响应打向受害者">
+<text class="th" x="380" y="34" text-anchor="middle">反射放大：小请求换大响应，源地址是伪造的</text>
+<rect class="b4" x="40" y="60" width="150" height="46" rx="9"/>
+<text class="tb" x="115" y="76" text-anchor="middle" dominant-baseline="middle">攻击者</text>
+<text class="ts" x="115" y="96" text-anchor="middle" dominant-baseline="middle">伪造源 IP</text>
+<text class="ts" x="235" y="72" text-anchor="middle">60 B 查询</text>
+<line class="l" x1="190" y1="83" x2="280" y2="83" marker-end="url(#arr)"/>
+<rect class="b3" x="280" y="60" width="180" height="46" rx="9"/>
+<text class="tb" x="370" y="76" text-anchor="middle" dominant-baseline="middle">开放 DNS/NTP</text>
+<text class="ts" x="370" y="96" text-anchor="middle" dominant-baseline="middle">无辜的第三方</text>
+<text class="ts" x="505" y="72" text-anchor="middle">3 KB 响应</text>
+<line class="la" x1="460" y1="83" x2="550" y2="83" marker-end="url(#arr-a)"/>
+<rect class="b4" x="550" y="60" width="150" height="46" rx="9"/>
+<text class="tb" x="625" y="76" text-anchor="middle" dominant-baseline="middle">受害者</text>
+<text class="ts" x="625" y="96" text-anchor="middle" dominant-baseline="middle">被放大 50 倍</text>
+<rect class="bg" x="40" y="130" width="680" height="56" rx="9"/>
+<text class="ts" x="380" y="150" text-anchor="middle" dominant-baseline="middle">受害者从未发过请求，却收到海量响应——源头是伪造的源地址</text>
+<text class="ts" x="380" y="172" text-anchor="middle" dominant-baseline="middle">根治靠上游入口过滤（BCP 38）：不转发源地址不属于本网的包</text>
+</svg>
+<figcaption>图 2：攻击流量是第三方发的，所以封攻击者 IP 没有用</figcaption>
+</figure>'''
+
+FIG_TUNNEL = '''<figure class="fig">
+<svg viewBox="0 0 760 220" class="dg" role="img" aria-label="图 2：隧道把原始 IP 包整个封装进外层包的载荷">
+<text class="th" x="380" y="34" text-anchor="middle">隧道：把原始包整个塞进新包的载荷里</text>
+<rect class="b3" x="40" y="60" width="150" height="40" rx="8"/>
+<text class="ts" x="115" y="74" text-anchor="middle" dominant-baseline="middle">外层 IP 头</text>
+<text class="ts" x="115" y="90" text-anchor="middle" dominant-baseline="middle">公网地址</text>
+<rect class="b3" x="200" y="60" width="150" height="40" rx="8"/>
+<text class="ts" x="275" y="74" text-anchor="middle" dominant-baseline="middle">隧道头</text>
+<text class="ts" x="275" y="90" text-anchor="middle" dominant-baseline="middle">WireGuard/ESP</text>
+<rect class="b1" x="360" y="60" width="160" height="40" rx="8"/>
+<text class="ts" x="440" y="74" text-anchor="middle" dominant-baseline="middle">原始 IP 头</text>
+<text class="ts" x="440" y="90" text-anchor="middle" dominant-baseline="middle">私网地址</text>
+<rect class="b2" x="530" y="60" width="190" height="40" rx="8"/>
+<text class="ts" x="625" y="74" text-anchor="middle" dominant-baseline="middle">原始载荷</text>
+<text class="ts" x="625" y="90" text-anchor="middle" dominant-baseline="middle">加密后不可见</text>
+<rect class="bg" x="40" y="118" width="680" height="56" rx="9"/>
+<text class="ts" x="380" y="138" text-anchor="middle" dominant-baseline="middle">外层按公网路由转发，内层地址只在隧道两端可见</text>
+<text class="ts" x="380" y="160" text-anchor="middle" dominant-baseline="middle">MTU 要减去隧道开销，否则大包被分片或直接丢弃</text>
+</svg>
+<figcaption>图 2：多出来的那几十字节，就是隧道 MTU 问题的根源</figcaption>
+</figure>'''
+
+FIG_LATENCY = '''<figure class="fig">
+<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 2：延迟由传播、序列化、排队与处理四部分组成，只有排队随负载剧烈变化">
+<text class="th" x="380" y="34" text-anchor="middle">一次请求的延迟由四部分组成</text>
+<rect class="b1" x="40" y="60" width="160" height="46" rx="9"/>
+<text class="tb" x="120" y="76" text-anchor="middle" dominant-baseline="middle">传播延迟</text>
+<text class="ts" x="120" y="96" text-anchor="middle" dominant-baseline="middle">距离/光速，改不了</text>
+<rect class="b2" x="215" y="60" width="160" height="46" rx="9"/>
+<text class="tb" x="295" y="76" text-anchor="middle" dominant-baseline="middle">序列化延迟</text>
+<text class="ts" x="295" y="96" text-anchor="middle" dominant-baseline="middle">包大小/带宽</text>
+<rect class="b4" x="390" y="60" width="160" height="46" rx="9"/>
+<text class="tb" x="470" y="76" text-anchor="middle" dominant-baseline="middle">排队延迟</text>
+<text class="ts" x="470" y="96" text-anchor="middle" dominant-baseline="middle">拥塞时暴涨</text>
+<rect class="b5" x="565" y="60" width="155" height="46" rx="9"/>
+<text class="tb" x="642" y="76" text-anchor="middle" dominant-baseline="middle">处理延迟</text>
+<text class="ts" x="642" y="96" text-anchor="middle" dominant-baseline="middle">设备/应用</text>
+<text class="ta" x="380" y="134" text-anchor="middle">只有排队延迟会随负载剧烈变化——p99 高通常就是它</text>
+<rect class="bg" x="40" y="152" width="680" height="56" rx="9"/>
+<text class="ts" x="380" y="172" text-anchor="middle" dominant-baseline="middle">平均延迟看不出排队：少数请求排了很久，会被大量快请求稀释</text>
+<text class="ts" x="380" y="194" text-anchor="middle" dominant-baseline="middle">所以要看 p99/p999，并和基线 RTT 对比</text>
+</svg>
+<figcaption>图 2：四项里只有一项会随负载变化，排障时先盯它</figcaption>
+</figure>'''
+
+FIG_BUFFERBLOAT = '''<figure class="fig">
+<svg viewBox="0 0 760 240" class="dg" role="img" aria-label="图 2：满速下载时 ping 从 20 毫秒涨到 500 毫秒，带宽正常但延迟崩溃">
+<text class="th" x="380" y="34" text-anchor="middle">bufferbloat：带宽没问题，延迟塌了</text>
+<text class="ts" x="40" y="77" dominant-baseline="middle">空闲时</text>
+<rect class="b2" x="150" y="60" width="200" height="34" rx="8"/>
+<text class="tm" x="250" y="77" text-anchor="middle" dominant-baseline="middle">ping 20 ms</text>
+<text class="ts" x="370" y="77" dominant-baseline="middle">正常</text>
+<text class="ts" x="40" y="137" dominant-baseline="middle">满速下载时</text>
+<rect class="b4" x="150" y="120" width="440" height="34" rx="8"/>
+<text class="tm" x="370" y="137" text-anchor="middle" dominant-baseline="middle">ping 500 ms</text>
+<text class="ta" x="610" y="137" dominant-baseline="middle">涨了 25 倍</text>
+<text class="ts" x="380" y="180" text-anchor="middle">带宽跑满了，但包在路由器队列里排了 480 ms</text>
+<rect class="bg" x="40" y="196" width="680" height="32" rx="9"/>
+<text class="ts" x="380" y="212" text-anchor="middle" dominant-baseline="middle">用 AQM（fq_codel / CAKE），或把发送速率限到略低于链路带宽</text>
+</svg>
+<figcaption>图 2：队列很深不是好事——它把丢包换成了延迟</figcaption>
+</figure>'''
+
+FIG_CAPTURE_POINT = '''<figure class="fig">
+<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 2：tcpdump 的抓包点在内核协议栈，看到的是加密后的密文">
+<text class="th" x="380" y="34" text-anchor="middle">tcpdump 抓的是内核，不是网线</text>
+<rect class="b1" x="40" y="70" width="150" height="46" rx="9"/>
+<text class="tb" x="115" y="86" text-anchor="middle" dominant-baseline="middle">应用</text>
+<text class="ts" x="115" y="106" text-anchor="middle" dominant-baseline="middle">明文</text>
+<line class="l" x1="190" y1="93" x2="210" y2="93" marker-end="url(#arr)"/>
+<rect class="b5" x="210" y="70" width="160" height="46" rx="9"/>
+<text class="tb" x="290" y="86" text-anchor="middle" dominant-baseline="middle">TLS 加密</text>
+<text class="ts" x="290" y="106" text-anchor="middle" dominant-baseline="middle">这之后是密文</text>
+<line class="l" x1="370" y1="93" x2="390" y2="93" marker-end="url(#arr)"/>
+<rect class="b3" x="390" y="70" width="160" height="46" rx="9"/>
+<text class="tb" x="470" y="86" text-anchor="middle" dominant-baseline="middle">内核 TCP/IP</text>
+<text class="ts" x="470" y="106" text-anchor="middle" dominant-baseline="middle">tcpdump 在这</text>
+<line class="l" x1="550" y1="93" x2="570" y2="93" marker-end="url(#arr)"/>
+<rect class="b" x="570" y="70" width="150" height="46" rx="9"/>
+<text class="tb" x="645" y="86" text-anchor="middle" dominant-baseline="middle">网卡</text>
+<text class="ts" x="645" y="106" text-anchor="middle" dominant-baseline="middle">可能有卸载</text>
+<line class="la" x1="470" y1="116" x2="470" y2="140" marker-end="url(#arr-a)"/>
+<text class="ta" x="470" y="156" text-anchor="middle">抓包点</text>
+<rect class="bg" x="40" y="172" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="190" text-anchor="middle" dominant-baseline="middle">所以抓到的 HTTPS 是密文；要看明文得在应用侧或导出会话密钥</text>
+<text class="ts" x="380" y="210" text-anchor="middle" dominant-baseline="middle">网卡的 TSO/GRO 卸载会让抓到的包大小与线上实际不符</text>
+</svg>
+<figcaption>图 2：抓包位置决定了你能看到什么，也决定了你看不到什么</figcaption>
+</figure>'''
+
 write(
  'security/nat-firewall','基础',['NAT','防火墙','端口转发','conntrack','状态检测'],
  'NAT 与防火墙：地址转换如何影响连接、conntrack 表与超时，以及为什么"内网能出去、外网进不来"。',
@@ -27,8 +168,14 @@ write(
    '| INVALID | 无法归类，通常丢弃 |\n\n'
    '> [!NOTE] 回包为什么能进来\n> 因为 conntrack 已记录这条连接，回包匹配 ESTABLISHED 被放行。'),
   ('## 四、对称 NAT 与打洞',
-   '对称 NAT 为不同目的地址分配不同外部端口，使 UDP 打洞困难。锥形 NAT 更容易穿透。\n\n'
-   'P2P 应用通常靠 STUN 探测类型、TURN 中继兜底。'),
+   '**锥形 NAT** 对同一个内网端口只分配一个外部端口，无论发往哪个目的地；'
+   '**对称 NAT** 则为每个目的地址分配不同的外部端口。\n\n'
+   + FIG_NAT_TYPE + '\n\n'
+   'UDP 打洞的前提是：A 通过第三方（STUN 服务器）得知 B 的外部地址端口，然后直接往那里发包。'
+   '**对称 NAT 下这个前提不成立**——B 发给 STUN 时用的是端口 X，A 发给 B 时 B 的 NAT 会期待一个'
+   '不同的端口，包直接被丢弃。\n\n'
+   '所以 P2P 应用的标准做法是：用 **STUN** 探测 NAT 类型并尝试打洞，打不通时退回 **TURN 中继**。'
+   '中继保证可用性，代价是全部流量都要过服务器。'),
  ],
  fig([(25,66,130,44,'内网主机','私网 IP:Port','b1'),(180,66,130,44,'NAT 网关','改写地址/端口','b2'),
       (335,66,130,44,'conntrack','记录映射','b3'),(490,66,120,44,'防火墙','按状态放行','b5'),
@@ -88,8 +235,15 @@ write(
    '攻击者发送大量伪造源地址的 SYN，服务端为半开连接分配资源，backlog 耗尽后正常用户无法连接。\n\n'
    '防护：SYN Cookie 不在收到 SYN 时分配传输控制块；配合限速与 SYN proxy。'),
   ('## 三、反射放大',
-   '攻击者伪造受害者源地址向开放服务（DNS/NTP/SSDP）发小请求，服务向受害者返回大响应。\n\n'
-   '防护：上游入口过滤伪造源地址；关闭不必要的 UDP 服务；CDN/Anycast 吸收流量。'),
+   '攻击者伪造受害者的源地址，向开放服务（DNS/NTP/SSDP/memcached）发小请求，'
+   '这些服务把**大得多的响应**发给受害者。\n\n'
+   + FIG_AMPLIFY + '\n\n'
+   '这类攻击之所以难防，有两个原因：\n\n'
+   '- **攻击流量来自正常的第三方服务器**，封攻击者的 IP 完全没用——你根本看不到攻击者的地址；\n'
+   '- **放大倍数很高**，DNS 约几十倍，memcached 曾出现过上万倍，少量上行带宽就能打出巨大流量。\n\n'
+   '防护分三层：**上游入口过滤**（BCP 38，不转发源地址不属于本网的包）是治本但需要全网配合；'
+   '**关闭不必要的 UDP 服务**、给必要的服务限速，是作为"反射源"的责任；'
+   '**CDN / Anycast 吸收流量**，是作为受害者的自保。'),
   ('## 四、DDoS 的分层缓解',
    '- 网络层：Anycast 分流、黑洞路由；\n'
    '- 传输层：SYN Cookie、连接限速；\n'
@@ -149,7 +303,13 @@ write(
    '隧道 = 把原包封装进另一个包。常见模式：\n\n'
    '- **传输模式**：只加密载荷；\n'
    '- **隧道模式**：加密整个 IP 包，再加新 IP 头。\n\n'
-   '加密提供机密性与完整性，身份认证决定「谁可以接入」。'),
+   '加密提供机密性与完整性，身份认证决定「谁可以接入」。\n\n'
+   + FIG_TUNNEL + '\n\n'
+   '> [!WARNING] 隧道一定要重算 MTU\n'
+   '> 外层头占掉几十字节，内层能用的就少了那么多。WireGuard 约 60 字节、IPSec 约 50～70 字节，'
+   '所以隧道内接口常配 1420 或更小。不改的后果很典型：**小包都通，大包不通**——'
+   'ping 正常、SSH 能登但敲命令卡住、网页打开一半。\n'
+   '> 更糟的是如果路径上的 ICMP "Packet Too Big" 被防火墙拦了，PMTUD 失效，连报错都没有。'),
   ('## 二、常见方案',
    '| 方案 | 层次 | 特点 |\n| --- | --- | --- |\n'
    '| IPSec | 网络层 | 功能全、配置复杂 |\n'
@@ -218,7 +378,11 @@ write(
    '| 延迟 | 单包或请求耗时 | 只看平均 |\n'
    '| 抖动 | 延迟变化 | 忽略实时业务影响 |\n'
    '| 丢包率 | 丢失包比例 | 不看丢在哪个环节 |\n'
-   '| 可用性 | 服务可达比例 | 不等于体验好 |'),
+   '| 可用性 | 服务可达比例 | 不等于体验好 |\n\n'
+   + FIG_LATENCY + '\n\n'
+   '把延迟拆成四部分，排障时就知道该动哪里：传播延迟由物理距离决定，**改不了**，只能换机房或上 CDN；'
+   '序列化延迟由包大小和带宽决定，调帧大小有用；处理延迟是设备和应用自己的事；'
+   '**只有排队延迟会随负载剧烈变化**，所以 p99 突然变差时，先怀疑它。'),
   ('## 二、测量工具',
    '```bash\niperf3 -s                      # 服务端\niperf3 -c host -t 10 -P 4      # 4 条并发流\nping -c 100 host               # 延迟与丢包\ncurl -w "%{time_connect} %{time_total}\\n" https://host\n```\n\n'
    'iperf3 测的是 TCP/UDP 承载能力；curl 的时间分解更贴近用户体验。'),
@@ -285,8 +449,11 @@ write(
    '```text\n带宽 100 Mbps = 12.5 MB/s\nRTT 50 ms = 0.05 s\nBDP = 12.5 MB/s × 0.05 s ≈ 0.625 MB\n```\n\n'
    '发送窗口至少要能达到 0.625 MB 才能填满管道。这也是高带宽长距离链路需要窗口扩大因子的原因。'),
   ('## 二、bufferbloat',
-   '路由器缓冲为了吞突发而做大，但在持续拥塞时队列长期不空，包在队列里等很久。\n\n'
-   '表现：下载时 ping 延迟从 20 ms 涨到 500 ms。带宽可能很高，但交互体验很差。'),
+   '路由器缓冲为了吸收突发而做大，但在**持续**拥塞时队列长期不空，包在队列里一等就是几百毫秒。\n\n'
+   + FIG_BUFFERBLOAT + '\n\n'
+   '**带宽测出来很好看，体验却很差**——这正是 bufferbloat 的典型特征。'
+   '深队列把本该发生的丢包变成了延迟，而 TCP 靠丢包判断拥塞，于是发送方迟迟不降速，队列越积越长。\n\n'
+   '判断方法很简单：**一边满速下载，一边 ping 网关**。延迟涨到基线的数倍就基本可以确认。'),
   ('## 三、缓解手段',
    '- **AQM**：主动丢标记，让发送方尽早降速（CoDel / fq_codel）；\n'
    '- **CAKE**：结合排队与调度，家用路由器效果好；\n'
@@ -358,8 +525,15 @@ write(
    '| 零窗口持续 | 接收方处理慢 |\n'
    '| TLS 握手未完成 | 证书/SNI/协议不匹配 |'),
   ('## 四、抓包的影响',
-   '抓包会占 CPU 与磁盘；高频场景要限制文件大小与时长。\n\n'
-   '> [!CAUTION] 抓包本身可能改变时序\n> 加打印或抓包会 slowed 应用，偶发竞态问题可能消失。必要时用镜像端口或 tap 设备旁路抓包。'),
+   '抓包会占 CPU 与磁盘；高频场景要用 `-C`/`-W` 限制单文件大小与轮转数量，并用 `-s` 限制每包截取长度。\n\n'
+   + FIG_CAPTURE_POINT + '\n\n'
+   '抓包点在**内核协议栈**，这决定了两件事：\n\n'
+   '- **HTTPS 抓到的是密文**。要看明文得在应用侧打日志，或让客户端导出 `SSLKEYLOGFILE` 再给 Wireshark 解密；\n'
+   '- **本机抓包的包大小可能"失真"**。网卡的 TSO/GRO 卸载会把多个包合并后再交给内核，'
+   '于是你会看到一个 60 KB 的"巨包"——线上实际发出的仍是一堆 MSS 大小的包。查 MTU 和分片问题时要注意这点，'
+   '必要时临时关掉卸载：`ethtool -K eth0 gro off tso off`。\n\n'
+   '> [!CAUTION] 抓包本身可能改变时序\n'
+   '> 抓包和加日志都会让应用变慢，偶发竞态问题可能因此消失。必要时用交换机镜像端口或 tap 设备旁路抓，不干扰被测主机。'),
  ],
  fig([(25,66,125,44,'明确假设','要验证什么','b1'),(175,66,125,44,'BPF 过滤','缩小范围','b2'),
       (325,66,125,44,'抓包文件','pcap','b3'),(475,66,125,44,'Wireshark','显示过滤','b5'),

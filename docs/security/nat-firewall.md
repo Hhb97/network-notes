@@ -72,9 +72,37 @@ cat /proc/sys/net/netfilter/nf_conntrack_max
 
 ## 四、对称 NAT 与打洞
 
-对称 NAT 为不同目的地址分配不同外部端口，使 UDP 打洞困难。锥形 NAT 更容易穿透。
+**锥形 NAT** 对同一个内网端口只分配一个外部端口，无论发往哪个目的地；**对称 NAT** 则为每个目的地址分配不同的外部端口。
 
-P2P 应用通常靠 STUN 探测类型、TURN 中继兜底。
+<figure class="fig">
+<svg viewBox="0 0 760 250" class="dg" role="img" aria-label="图 2：锥形 NAT 对所有目的地复用同一外部端口，对称 NAT 每个目的地换一个">
+<text class="th" x="380" y="34" text-anchor="middle">锥形 NAT 能打洞，对称 NAT 不能</text>
+<text class="ts" x="40" y="74" dominant-baseline="middle">锥形 NAT</text>
+<rect class="b1" x="150" y="56" width="130" height="36" rx="8"/>
+<text class="ts" x="215" y="74" text-anchor="middle" dominant-baseline="middle">内网 A:5000</text>
+<line class="l" x1="280" y1="74" x2="320" y2="74" marker-end="url(#arr)"/>
+<rect class="b2" x="320" y="56" width="160" height="36" rx="8"/>
+<text class="tm" x="400" y="74" text-anchor="middle" dominant-baseline="middle">1.2.3.4:40001</text>
+<text class="ts" x="500" y="74" dominant-baseline="middle">对任何目的地都用同一个端口</text>
+<text class="ts" x="40" y="152" dominant-baseline="middle">对称 NAT</text>
+<rect class="b1" x="150" y="134" width="130" height="36" rx="8"/>
+<text class="ts" x="215" y="152" text-anchor="middle" dominant-baseline="middle">内网 A:5000</text>
+<line class="la" x1="280" y1="146" x2="320" y2="130" marker-end="url(#arr-a)"/>
+<line class="la" x1="280" y1="158" x2="320" y2="174" marker-end="url(#arr-a)"/>
+<rect class="b4" x="320" y="112" width="160" height="36" rx="8"/>
+<text class="tm" x="400" y="130" text-anchor="middle" dominant-baseline="middle">发给 X 用 40001</text>
+<rect class="b4" x="320" y="156" width="160" height="36" rx="8"/>
+<text class="tm" x="400" y="174" text-anchor="middle" dominant-baseline="middle">发给 Y 用 40002</text>
+<text class="ts" x="500" y="152" dominant-baseline="middle">每个目的地一个新端口</text>
+<rect class="bg" x="40" y="206" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="223" text-anchor="middle" dominant-baseline="middle">打洞要先从第三方得知对方的外部端口；对称 NAT 下这个端口对别人无效</text>
+</svg>
+<figcaption>图 2：能不能打洞，取决于外部端口是否对所有目的地一致</figcaption>
+</figure>
+
+UDP 打洞的前提是：A 通过第三方（STUN 服务器）得知 B 的外部地址端口，然后直接往那里发包。**对称 NAT 下这个前提不成立**——B 发给 STUN 时用的是端口 X，A 发给 B 时 B 的 NAT 会期待一个不同的端口，包直接被丢弃。
+
+所以 P2P 应用的标准做法是：用 **STUN** 探测 NAT 类型并尝试打洞，打不通时退回 **TURN 中继**。中继保证可用性，代价是全部流量都要过服务器。
 
 ## 例子：查看 NAT 映射
 

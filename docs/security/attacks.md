@@ -56,9 +56,37 @@ summary: 常见网络攻击原理与防护：SYN 洪泛、ARP 欺骗、DNS 劫�
 
 ## 三、反射放大
 
-攻击者伪造受害者源地址向开放服务（DNS/NTP/SSDP）发小请求，服务向受害者返回大响应。
+攻击者伪造受害者的源地址，向开放服务（DNS/NTP/SSDP/memcached）发小请求，这些服务把**大得多的响应**发给受害者。
 
-防护：上游入口过滤伪造源地址；关闭不必要的 UDP 服务；CDN/Anycast 吸收流量。
+<figure class="fig">
+<svg viewBox="0 0 760 220" class="dg" role="img" aria-label="图 2：反射放大攻击，伪造源地址让开放服务把大响应打向受害者">
+<text class="th" x="380" y="34" text-anchor="middle">反射放大：小请求换大响应，源地址是伪造的</text>
+<rect class="b4" x="40" y="60" width="150" height="46" rx="9"/>
+<text class="tb" x="115" y="76" text-anchor="middle" dominant-baseline="middle">攻击者</text>
+<text class="ts" x="115" y="96" text-anchor="middle" dominant-baseline="middle">伪造源 IP</text>
+<text class="ts" x="235" y="72" text-anchor="middle">60 B 查询</text>
+<line class="l" x1="190" y1="83" x2="280" y2="83" marker-end="url(#arr)"/>
+<rect class="b3" x="280" y="60" width="180" height="46" rx="9"/>
+<text class="tb" x="370" y="76" text-anchor="middle" dominant-baseline="middle">开放 DNS/NTP</text>
+<text class="ts" x="370" y="96" text-anchor="middle" dominant-baseline="middle">无辜的第三方</text>
+<text class="ts" x="505" y="72" text-anchor="middle">3 KB 响应</text>
+<line class="la" x1="460" y1="83" x2="550" y2="83" marker-end="url(#arr-a)"/>
+<rect class="b4" x="550" y="60" width="150" height="46" rx="9"/>
+<text class="tb" x="625" y="76" text-anchor="middle" dominant-baseline="middle">受害者</text>
+<text class="ts" x="625" y="96" text-anchor="middle" dominant-baseline="middle">被放大 50 倍</text>
+<rect class="bg" x="40" y="130" width="680" height="56" rx="9"/>
+<text class="ts" x="380" y="150" text-anchor="middle" dominant-baseline="middle">受害者从未发过请求，却收到海量响应——源头是伪造的源地址</text>
+<text class="ts" x="380" y="172" text-anchor="middle" dominant-baseline="middle">根治靠上游入口过滤（BCP 38）：不转发源地址不属于本网的包</text>
+</svg>
+<figcaption>图 2：攻击流量是第三方发的，所以封攻击者 IP 没有用</figcaption>
+</figure>
+
+这类攻击之所以难防，有两个原因：
+
+- **攻击流量来自正常的第三方服务器**，封攻击者的 IP 完全没用——你根本看不到攻击者的地址；
+- **放大倍数很高**，DNS 约几十倍，memcached 曾出现过上万倍，少量上行带宽就能打出巨大流量。
+
+防护分三层：**上游入口过滤**（BCP 38，不转发源地址不属于本网的包）是治本但需要全网配合；**关闭不必要的 UDP 服务**、给必要的服务限速，是作为"反射源"的责任；**CDN / Anycast 吸收流量**，是作为受害者的自保。
 
 ## 四、DDoS 的分层缓解
 

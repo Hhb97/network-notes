@@ -23,6 +23,31 @@ summary: 网络性能指标：带宽、吞吐、延迟、抖动、丢包与可�
 | 可用性 | 服务可达比例 | 不等于体验好 |
 
 <figure class="fig">
+<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 2：延迟由传播、序列化、排队与处理四部分组成，只有排队随负载剧烈变化">
+<text class="th" x="380" y="34" text-anchor="middle">一次请求的延迟由四部分组成</text>
+<rect class="b1" x="40" y="60" width="160" height="46" rx="9"/>
+<text class="tb" x="120" y="76" text-anchor="middle" dominant-baseline="middle">传播延迟</text>
+<text class="ts" x="120" y="96" text-anchor="middle" dominant-baseline="middle">距离/光速，改不了</text>
+<rect class="b2" x="215" y="60" width="160" height="46" rx="9"/>
+<text class="tb" x="295" y="76" text-anchor="middle" dominant-baseline="middle">序列化延迟</text>
+<text class="ts" x="295" y="96" text-anchor="middle" dominant-baseline="middle">包大小/带宽</text>
+<rect class="b4" x="390" y="60" width="160" height="46" rx="9"/>
+<text class="tb" x="470" y="76" text-anchor="middle" dominant-baseline="middle">排队延迟</text>
+<text class="ts" x="470" y="96" text-anchor="middle" dominant-baseline="middle">拥塞时暴涨</text>
+<rect class="b5" x="565" y="60" width="155" height="46" rx="9"/>
+<text class="tb" x="642" y="76" text-anchor="middle" dominant-baseline="middle">处理延迟</text>
+<text class="ts" x="642" y="96" text-anchor="middle" dominant-baseline="middle">设备/应用</text>
+<text class="ta" x="380" y="134" text-anchor="middle">只有排队延迟会随负载剧烈变化——p99 高通常就是它</text>
+<rect class="bg" x="40" y="152" width="680" height="56" rx="9"/>
+<text class="ts" x="380" y="172" text-anchor="middle" dominant-baseline="middle">平均延迟看不出排队：少数请求排了很久，会被大量快请求稀释</text>
+<text class="ts" x="380" y="194" text-anchor="middle" dominant-baseline="middle">所以要看 p99/p999，并和基线 RTT 对比</text>
+</svg>
+<figcaption>图 2：四项里只有一项会随负载变化，排障时先盯它</figcaption>
+</figure>
+
+把延迟拆成四部分，排障时就知道该动哪里：传播延迟由物理距离决定，**改不了**，只能换机房或上 CDN；序列化延迟由包大小和带宽决定，调帧大小有用；处理延迟是设备和应用自己的事；**只有排队延迟会随负载剧烈变化**，所以 p99 突然变差时，先怀疑它。
+
+<figure class="fig">
 <svg viewBox="0 0 760 210" class="dg" role="img" aria-label="图 1：指标分层采集，用户体感是最终检验">
 <text class="ts" x="380" y="24" text-anchor="middle">网络慢要拆成可测的量</text>
 <rect class="b1" x="25" y="66" width="125" height="44" rx="9"/>

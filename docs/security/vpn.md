@@ -21,6 +21,32 @@ summary: VPN 与零信任基础：隧道封装、加密与身份认证，WireGua
 加密提供机密性与完整性，身份认证决定「谁可以接入」。
 
 <figure class="fig">
+<svg viewBox="0 0 760 220" class="dg" role="img" aria-label="图 2：隧道把原始 IP 包整个封装进外层包的载荷">
+<text class="th" x="380" y="34" text-anchor="middle">隧道：把原始包整个塞进新包的载荷里</text>
+<rect class="b3" x="40" y="60" width="150" height="40" rx="8"/>
+<text class="ts" x="115" y="74" text-anchor="middle" dominant-baseline="middle">外层 IP 头</text>
+<text class="ts" x="115" y="90" text-anchor="middle" dominant-baseline="middle">公网地址</text>
+<rect class="b3" x="200" y="60" width="150" height="40" rx="8"/>
+<text class="ts" x="275" y="74" text-anchor="middle" dominant-baseline="middle">隧道头</text>
+<text class="ts" x="275" y="90" text-anchor="middle" dominant-baseline="middle">WireGuard/ESP</text>
+<rect class="b1" x="360" y="60" width="160" height="40" rx="8"/>
+<text class="ts" x="440" y="74" text-anchor="middle" dominant-baseline="middle">原始 IP 头</text>
+<text class="ts" x="440" y="90" text-anchor="middle" dominant-baseline="middle">私网地址</text>
+<rect class="b2" x="530" y="60" width="190" height="40" rx="8"/>
+<text class="ts" x="625" y="74" text-anchor="middle" dominant-baseline="middle">原始载荷</text>
+<text class="ts" x="625" y="90" text-anchor="middle" dominant-baseline="middle">加密后不可见</text>
+<rect class="bg" x="40" y="118" width="680" height="56" rx="9"/>
+<text class="ts" x="380" y="138" text-anchor="middle" dominant-baseline="middle">外层按公网路由转发，内层地址只在隧道两端可见</text>
+<text class="ts" x="380" y="160" text-anchor="middle" dominant-baseline="middle">MTU 要减去隧道开销，否则大包被分片或直接丢弃</text>
+</svg>
+<figcaption>图 2：多出来的那几十字节，就是隧道 MTU 问题的根源</figcaption>
+</figure>
+
+> [!WARNING] 隧道一定要重算 MTU
+> 外层头占掉几十字节，内层能用的就少了那么多。WireGuard 约 60 字节、IPSec 约 50～70 字节，所以隧道内接口常配 1420 或更小。不改的后果很典型：**小包都通，大包不通**——ping 正常、SSH 能登但敲命令卡住、网页打开一半。
+> 更糟的是如果路径上的 ICMP "Packet Too Big" 被防火墙拦了，PMTUD 失效，连报错都没有。
+
+<figure class="fig">
 <svg viewBox="0 0 760 210" class="dg" role="img" aria-label="图 1：VPN 解决接入加密，零信任继续管访问授权">
 <text class="ts" x="380" y="24" text-anchor="middle">连上 VPN 不等于可信</text>
 <rect class="b1" x="25" y="66" width="130" height="44" rx="9"/>
