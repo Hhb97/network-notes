@@ -49,8 +49,49 @@ summary: OSPF 的链路状态思想：邻居建立、LSA 泛洪、SPF 计算与�
 
 Hello 包发现邻居 → 协商参数（Area ID、Hello/Dead 时间、认证）→ 选举 DR/BDR → 数据库同步 → Full。
 
-> [!CAUTION] MTU 不一致会卡在 ExStart
-> DBD 报文交换时 MTU 不匹配会导致邻居无法进入 Full。
+<figure class="fig">
+<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 2：OSPF 邻居状态机，卡在不同状态对应不同故障">
+<text class="th" x="380" y="34" text-anchor="middle">OSPF 邻居状态机：卡在哪一步就知道问题在哪</text>
+<rect class="b2" x="40" y="70" width="88" height="40" rx="8"/>
+<text class="tm" x="84" y="90" text-anchor="middle" dominant-baseline="middle">Down</text>
+<line class="l" x1="128" y1="90" x2="140" y2="90" marker-end="url(#arr)"/>
+<rect class="b2" x="140" y="70" width="88" height="40" rx="8"/>
+<text class="tm" x="184" y="90" text-anchor="middle" dominant-baseline="middle">Init</text>
+<line class="l" x1="228" y1="90" x2="240" y2="90" marker-end="url(#arr)"/>
+<rect class="b2" x="240" y="70" width="88" height="40" rx="8"/>
+<text class="tm" x="284" y="90" text-anchor="middle" dominant-baseline="middle">2-Way</text>
+<line class="l" x1="328" y1="90" x2="340" y2="90" marker-end="url(#arr)"/>
+<rect class="b4" x="340" y="70" width="88" height="40" rx="8"/>
+<text class="tm" x="384" y="90" text-anchor="middle" dominant-baseline="middle">ExStart</text>
+<line class="l" x1="428" y1="90" x2="440" y2="90" marker-end="url(#arr)"/>
+<rect class="b2" x="440" y="70" width="88" height="40" rx="8"/>
+<text class="tm" x="484" y="90" text-anchor="middle" dominant-baseline="middle">Exchange</text>
+<line class="l" x1="528" y1="90" x2="540" y2="90" marker-end="url(#arr)"/>
+<rect class="b2" x="540" y="70" width="88" height="40" rx="8"/>
+<text class="tm" x="584" y="90" text-anchor="middle" dominant-baseline="middle">Loading</text>
+<line class="l" x1="628" y1="90" x2="640" y2="90" marker-end="url(#arr)"/>
+<rect class="b3" x="640" y="70" width="88" height="40" rx="8"/>
+<text class="tm" x="684" y="90" text-anchor="middle" dominant-baseline="middle">Full</text>
+<line class="la" x1="384" y1="110" x2="384" y2="138" marker-end="url(#arr-a)"/>
+<text class="ta" x="384" y="154" text-anchor="middle">MTU 不一致会卡在这里</text>
+<rect class="bg" x="40" y="172" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="190" text-anchor="middle" dominant-baseline="middle">卡在 2-Way 是正常的：非 DR/BDR 之间本来就只到这一步</text>
+<text class="ts" x="380" y="210" text-anchor="middle" dominant-baseline="middle">卡在 ExStart 查 MTU，卡在 Init 查单向可达或认证</text>
+</svg>
+<figcaption>图 2：邻居建不起来时，先看它停在哪个状态</figcaption>
+</figure>
+
+**状态机最大的价值是定位**——邻居建不起来时，先看它停在哪一步：
+
+| 停在 | 通常原因 |
+| --- | --- |
+| Init | 只收到对方 Hello，对方收不到我的：单向可达、认证不匹配 |
+| 2-Way | **正常**。广播网里非 DR/BDR 的两台路由器本来就只到这一步 |
+| ExStart | **MTU 不一致**，DBD 报文交换卡住 |
+| Exchange / Loading | LSA 传输异常，查链路丢包 |
+
+> [!CAUTION] 卡在 2-Way 不一定是故障
+> 这是最容易误判的一个。广播网段上只有 DR 和 BDR 会与所有路由器建立 Full，其余路由器两两之间停在 2-Way 是设计如此。
 
 ## 三、LSA 与区域
 

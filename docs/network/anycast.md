@@ -18,6 +18,31 @@ summary: Anycast 与 CDN：同一个 IP 在多个位置宣告，BGP 如何把用
 典型用途：DNS 根服务器、CDN 边缘、公共 DNS。
 
 <figure class="fig">
+<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 2：多个节点宣告同一前缀，用户按 BGP 最短路径到达最近节点">
+<text class="th" x="380" y="34" text-anchor="middle">同一个前缀，多地同时宣告</text>
+<rect class="b1" x="40" y="86" width="160" height="34" rx="8"/>
+<text class="ts" x="120" y="103" text-anchor="middle" dominant-baseline="middle">亚洲用户</text>
+<rect class="b1" x="40" y="142" width="160" height="34" rx="8"/>
+<text class="ts" x="120" y="159" text-anchor="middle" dominant-baseline="middle">欧洲用户</text>
+<line class="la" x1="200" y1="103" x2="290" y2="107" marker-end="url(#arr-a)"/>
+<line class="la" x1="200" y1="159" x2="290" y2="149" marker-end="url(#arr-a)"/>
+<rect class="bg" x="280" y="56" width="200" height="120" rx="10"/>
+<text class="th" x="380" y="76" text-anchor="middle">198.51.100.0/24</text>
+<rect class="b2" x="296" y="90" width="168" height="34" rx="7"/>
+<text class="ts" x="380" y="107" text-anchor="middle" dominant-baseline="middle">东京节点宣告</text>
+<rect class="b2" x="296" y="132" width="168" height="34" rx="7"/>
+<text class="ts" x="380" y="149" text-anchor="middle" dominant-baseline="middle">法兰克福宣告</text>
+<text class="ts" x="500" y="107" dominant-baseline="middle">BGP 选最短 AS Path</text>
+<text class="ts" x="500" y="149" dominant-baseline="middle">各自命中最近的节点</text>
+<rect class="bg" x="40" y="190" width="680" height="32" rx="9"/>
+<text class="ts" x="380" y="206" text-anchor="middle" dominant-baseline="middle">同一个 IP，不同用户到达不同机房——靠路由而不是 DNS</text>
+</svg>
+<figcaption>图 2：调度发生在路由层，客户端完全无感</figcaption>
+</figure>
+
+和 DNS 调度最大的区别是**调度发生在路由层**：客户端拿到的始终是同一个 IP，到底落到哪个机房由 BGP 决定，客户端完全无感，也绕不开。这带来两个特性——**生效快**（路由收敛是秒级，不受 DNS 缓存影响）、**抗 DDoS**（攻击流量被天然分散到各节点）。
+
+<figure class="fig">
 <svg viewBox="0 0 760 210" class="dg" role="img" aria-label="图 1：DNS 调度与 Anycast 在 CDN 中分工协作">
 <text class="ts" x="380" y="24" text-anchor="middle">就近不是魔法，是路由与调度的结果</text>
 <rect class="b1" x="25" y="66" width="130" height="44" rx="9"/>

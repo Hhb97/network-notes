@@ -70,9 +70,36 @@ BGP 路由表条目包含：NLRI（前缀）与路径属性（AS_PATH、NEXT_HOP
 
 ## 四、路由泄露与劫持
 
-- 泄露：把从 A 学来的路由宣告给 B，导致自己成为中转；
-- 劫持：宣告不属于自己的前缀，吸引流量；
-- 防护：RPKI 验证前缀来源、前缀列表过滤、Max Prefix 限制。
+- **泄露**：把从 A 学来的路由宣告给 B，导致自己意外成为中转，流量暴涨甚至打满链路；
+- **劫持**：宣告不属于自己的前缀，把流量吸引过来。
+
+<figure class="fig">
+<svg viewBox="0 0 760 240" class="dg" role="img" aria-label="图 2：前缀劫持，更具体的 /25 宣告会吸走本属于 /24 的流量">
+<text class="th" x="380" y="34" text-anchor="middle">前缀劫持：更具体的宣告会吸走流量</text>
+<rect class="b2" x="40" y="60" width="200" height="46" rx="9"/>
+<text class="tb" x="140" y="76" text-anchor="middle" dominant-baseline="middle">真实持有者 AS 100</text>
+<text class="ts" x="140" y="96" text-anchor="middle" dominant-baseline="middle">宣告 203.0.113.0/24</text>
+<rect class="b4" x="40" y="130" width="200" height="46" rx="9"/>
+<text class="tb" x="140" y="146" text-anchor="middle" dominant-baseline="middle">劫持者 AS 666</text>
+<text class="ts" x="140" y="166" text-anchor="middle" dominant-baseline="middle">宣告 203.0.113.0/25</text>
+<line class="l" x1="240" y1="83" x2="300" y2="105" marker-end="url(#arr)"/>
+<line class="la" x1="240" y1="153" x2="300" y2="131" marker-end="url(#arr-a)"/>
+<rect class="b" x="300" y="95" width="160" height="46" rx="9"/>
+<text class="tb" x="380" y="111" text-anchor="middle" dominant-baseline="middle">互联网路由</text>
+<text class="ts" x="380" y="131" text-anchor="middle" dominant-baseline="middle">选更长前缀</text>
+<line class="la" x1="460" y1="118" x2="520" y2="118" marker-end="url(#arr-a)"/>
+<rect class="b4" x="520" y="95" width="200" height="46" rx="9"/>
+<text class="tb" x="620" y="118" text-anchor="middle" dominant-baseline="middle">流量流向劫持者</text>
+<rect class="bg" x="40" y="190" width="680" height="40" rx="9"/>
+<text class="ts" x="380" y="204" text-anchor="middle" dominant-baseline="middle">/25 比 /24 更具体，按最长前缀匹配胜出，和 AS Path 长短无关</text>
+<text class="ts" x="380" y="222" text-anchor="middle" dominant-baseline="middle">RPKI 能验证「这个 AS 有没有权宣告这个前缀」，是目前最有效的防护</text>
+</svg>
+<figcaption>图 2：劫持不需要伪造，只需要宣告一个更具体的前缀</figcaption>
+</figure>
+
+劫持之所以有效，用的就是**最长前缀匹配**：宣告一个比真实持有者更具体的前缀（`/25` vs `/24`），全球路由器都会优先选它，和 AS Path 长短无关。这也解释了为什么很多运营商会**过滤掉过长的前缀**（常见阈值 /24），否则任何人都能用 /25 抢走别人的流量。
+
+防护按有效性排序：**RPKI**（验证某个 AS 是否有权宣告某前缀）、**前缀列表过滤**（只接受对方该有的前缀）、**Max Prefix 限制**（邻居宣告数量异常时自动断开，防泄露扩散）。
 
 ## 例子：一条策略示例
 

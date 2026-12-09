@@ -2,6 +2,111 @@
 """补充 4 篇网络层与路由专题。"""
 from pagegen import write, fig
 
+# 页内第二张图：手写 SVG（pagegen.fig 只支持单行方块流程图）。
+# 注意 <figure> 内部不能有空行，check.py 会校验。
+FIG_BGP_HIJACK = '''<figure class="fig">
+<svg viewBox="0 0 760 240" class="dg" role="img" aria-label="图 2：前缀劫持，更具体的 /25 宣告会吸走本属于 /24 的流量">
+<text class="th" x="380" y="34" text-anchor="middle">前缀劫持：更具体的宣告会吸走流量</text>
+<rect class="b2" x="40" y="60" width="200" height="46" rx="9"/>
+<text class="tb" x="140" y="76" text-anchor="middle" dominant-baseline="middle">真实持有者 AS 100</text>
+<text class="ts" x="140" y="96" text-anchor="middle" dominant-baseline="middle">宣告 203.0.113.0/24</text>
+<rect class="b4" x="40" y="130" width="200" height="46" rx="9"/>
+<text class="tb" x="140" y="146" text-anchor="middle" dominant-baseline="middle">劫持者 AS 666</text>
+<text class="ts" x="140" y="166" text-anchor="middle" dominant-baseline="middle">宣告 203.0.113.0/25</text>
+<line class="l" x1="240" y1="83" x2="300" y2="105" marker-end="url(#arr)"/>
+<line class="la" x1="240" y1="153" x2="300" y2="131" marker-end="url(#arr-a)"/>
+<rect class="b" x="300" y="95" width="160" height="46" rx="9"/>
+<text class="tb" x="380" y="111" text-anchor="middle" dominant-baseline="middle">互联网路由</text>
+<text class="ts" x="380" y="131" text-anchor="middle" dominant-baseline="middle">选更长前缀</text>
+<line class="la" x1="460" y1="118" x2="520" y2="118" marker-end="url(#arr-a)"/>
+<rect class="b4" x="520" y="95" width="200" height="46" rx="9"/>
+<text class="tb" x="620" y="118" text-anchor="middle" dominant-baseline="middle">流量流向劫持者</text>
+<rect class="bg" x="40" y="190" width="680" height="40" rx="9"/>
+<text class="ts" x="380" y="204" text-anchor="middle" dominant-baseline="middle">/25 比 /24 更具体，按最长前缀匹配胜出，和 AS Path 长短无关</text>
+<text class="ts" x="380" y="222" text-anchor="middle" dominant-baseline="middle">RPKI 能验证「这个 AS 有没有权宣告这个前缀」，是目前最有效的防护</text>
+</svg>
+<figcaption>图 2：劫持不需要伪造，只需要宣告一个更具体的前缀</figcaption>
+</figure>'''
+
+FIG_OSPF_FSM = '''<figure class="fig">
+<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 2：OSPF 邻居状态机，卡在不同状态对应不同故障">
+<text class="th" x="380" y="34" text-anchor="middle">OSPF 邻居状态机：卡在哪一步就知道问题在哪</text>
+<rect class="b2" x="40" y="70" width="88" height="40" rx="8"/>
+<text class="tm" x="84" y="90" text-anchor="middle" dominant-baseline="middle">Down</text>
+<line class="l" x1="128" y1="90" x2="140" y2="90" marker-end="url(#arr)"/>
+<rect class="b2" x="140" y="70" width="88" height="40" rx="8"/>
+<text class="tm" x="184" y="90" text-anchor="middle" dominant-baseline="middle">Init</text>
+<line class="l" x1="228" y1="90" x2="240" y2="90" marker-end="url(#arr)"/>
+<rect class="b2" x="240" y="70" width="88" height="40" rx="8"/>
+<text class="tm" x="284" y="90" text-anchor="middle" dominant-baseline="middle">2-Way</text>
+<line class="l" x1="328" y1="90" x2="340" y2="90" marker-end="url(#arr)"/>
+<rect class="b4" x="340" y="70" width="88" height="40" rx="8"/>
+<text class="tm" x="384" y="90" text-anchor="middle" dominant-baseline="middle">ExStart</text>
+<line class="l" x1="428" y1="90" x2="440" y2="90" marker-end="url(#arr)"/>
+<rect class="b2" x="440" y="70" width="88" height="40" rx="8"/>
+<text class="tm" x="484" y="90" text-anchor="middle" dominant-baseline="middle">Exchange</text>
+<line class="l" x1="528" y1="90" x2="540" y2="90" marker-end="url(#arr)"/>
+<rect class="b2" x="540" y="70" width="88" height="40" rx="8"/>
+<text class="tm" x="584" y="90" text-anchor="middle" dominant-baseline="middle">Loading</text>
+<line class="l" x1="628" y1="90" x2="640" y2="90" marker-end="url(#arr)"/>
+<rect class="b3" x="640" y="70" width="88" height="40" rx="8"/>
+<text class="tm" x="684" y="90" text-anchor="middle" dominant-baseline="middle">Full</text>
+<line class="la" x1="384" y1="110" x2="384" y2="138" marker-end="url(#arr-a)"/>
+<text class="ta" x="384" y="154" text-anchor="middle">MTU 不一致会卡在这里</text>
+<rect class="bg" x="40" y="172" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="190" text-anchor="middle" dominant-baseline="middle">卡在 2-Way 是正常的：非 DR/BDR 之间本来就只到这一步</text>
+<text class="ts" x="380" y="210" text-anchor="middle" dominant-baseline="middle">卡在 ExStart 查 MTU，卡在 Init 查单向可达或认证</text>
+</svg>
+<figcaption>图 2：邻居建不起来时，先看它停在哪个状态</figcaption>
+</figure>'''
+
+FIG_ANYCAST = '''<figure class="fig">
+<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 2：多个节点宣告同一前缀，用户按 BGP 最短路径到达最近节点">
+<text class="th" x="380" y="34" text-anchor="middle">同一个前缀，多地同时宣告</text>
+<rect class="b1" x="40" y="86" width="160" height="34" rx="8"/>
+<text class="ts" x="120" y="103" text-anchor="middle" dominant-baseline="middle">亚洲用户</text>
+<rect class="b1" x="40" y="142" width="160" height="34" rx="8"/>
+<text class="ts" x="120" y="159" text-anchor="middle" dominant-baseline="middle">欧洲用户</text>
+<line class="la" x1="200" y1="103" x2="290" y2="107" marker-end="url(#arr-a)"/>
+<line class="la" x1="200" y1="159" x2="290" y2="149" marker-end="url(#arr-a)"/>
+<rect class="bg" x="280" y="56" width="200" height="120" rx="10"/>
+<text class="th" x="380" y="76" text-anchor="middle">198.51.100.0/24</text>
+<rect class="b2" x="296" y="90" width="168" height="34" rx="7"/>
+<text class="ts" x="380" y="107" text-anchor="middle" dominant-baseline="middle">东京节点宣告</text>
+<rect class="b2" x="296" y="132" width="168" height="34" rx="7"/>
+<text class="ts" x="380" y="149" text-anchor="middle" dominant-baseline="middle">法兰克福宣告</text>
+<text class="ts" x="500" y="107" dominant-baseline="middle">BGP 选最短 AS Path</text>
+<text class="ts" x="500" y="149" dominant-baseline="middle">各自命中最近的节点</text>
+<rect class="bg" x="40" y="190" width="680" height="32" rx="9"/>
+<text class="ts" x="380" y="206" text-anchor="middle" dominant-baseline="middle">同一个 IP，不同用户到达不同机房——靠路由而不是 DNS</text>
+</svg>
+<figcaption>图 2：调度发生在路由层，客户端完全无感</figcaption>
+</figure>'''
+
+FIG_SDWAN = '''<figure class="fig">
+<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 2：SD-WAN 按应用类型把流量分配到不同质量的链路">
+<text class="th" x="380" y="34" text-anchor="middle">按应用选链路，而不是按主备</text>
+<rect class="b1" x="40" y="95" width="150" height="50" rx="9"/>
+<text class="tb" x="115" y="111" text-anchor="middle" dominant-baseline="middle">分支 Edge</text>
+<text class="ts" x="115" y="131" text-anchor="middle" dominant-baseline="middle">识别应用</text>
+<line class="la" x1="190" y1="110" x2="260" y2="73" marker-end="url(#arr-a)"/>
+<line class="l" x1="190" y1="120" x2="260" y2="115" marker-end="url(#arr)"/>
+<line class="ld" x1="190" y1="130" x2="260" y2="157"/>
+<rect class="b2" x="260" y="56" width="230" height="34" rx="8"/>
+<text class="ts" x="375" y="73" text-anchor="middle" dominant-baseline="middle">MPLS 专线：低延迟贵</text>
+<rect class="b3" x="260" y="98" width="230" height="34" rx="8"/>
+<text class="ts" x="375" y="115" text-anchor="middle" dominant-baseline="middle">Internet 1：便宜</text>
+<rect class="b5" x="260" y="140" width="230" height="34" rx="8"/>
+<text class="ts" x="375" y="157" text-anchor="middle" dominant-baseline="middle">Internet 2：备份</text>
+<text class="ts" x="510" y="73" dominant-baseline="middle">语音 / 视频</text>
+<text class="ts" x="510" y="115" dominant-baseline="middle">大文件 / 备份</text>
+<text class="ts" x="510" y="157" dominant-baseline="middle">故障时接管</text>
+<rect class="bg" x="40" y="186" width="680" height="32" rx="9"/>
+<text class="ts" x="380" y="202" text-anchor="middle" dominant-baseline="middle">探针持续测延迟丢包，策略按应用而不是按接口</text>
+</svg>
+<figcaption>图 2：主备是浪费，按应用分流才用得上每条链路</figcaption>
+</figure>'''
+
 write(
  'network/bgp','深入',['BGP','AS','路由策略','前缀','对等体'],
  'BGP 与自治系统：路由如何跨运营商传播，Local Preference、MED、AS Path 与路由策略怎么影响选路。',
@@ -30,9 +135,14 @@ write(
    '| AS Path Prepend | 出方向 | 让路径看起来更长，降低优先级 |\n'
    '| Community | 双向 | 标记路由，统一应用策略 |'),
   ('## 四、路由泄露与劫持',
-   '- 泄露：把从 A 学来的路由宣告给 B，导致自己成为中转；\n'
-   '- 劫持：宣告不属于自己的前缀，吸引流量；\n'
-   '- 防护：RPKI 验证前缀来源、前缀列表过滤、Max Prefix 限制。'),
+   '- **泄露**：把从 A 学来的路由宣告给 B，导致自己意外成为中转，流量暴涨甚至打满链路；\n'
+   '- **劫持**：宣告不属于自己的前缀，把流量吸引过来。\n\n'
+   + FIG_BGP_HIJACK + '\n\n'
+   '劫持之所以有效，用的就是**最长前缀匹配**：宣告一个比真实持有者更具体的前缀（`/25` vs `/24`），'
+   '全球路由器都会优先选它，和 AS Path 长短无关。这也解释了为什么很多运营商会**过滤掉过长的前缀**'
+   '（常见阈值 /24），否则任何人都能用 /25 抢走别人的流量。\n\n'
+   '防护按有效性排序：**RPKI**（验证某个 AS 是否有权宣告某前缀）、**前缀列表过滤**（只接受对方该有的前缀）、'
+   '**Max Prefix 限制**（邻居宣告数量异常时自动断开，防泄露扩散）。'),
  ],
  fig([(25,66,125,44,'AS 100','宣告前缀','b1'),(175,66,125,44,'eBGP','交换路径','b2'),
       (325,66,125,44,'策略过滤','前缀/属性','b3'),(475,66,125,44,'选路','LocalPref/MED','b5'),
@@ -88,7 +198,16 @@ write(
    '优势：收敛快、无环路（在区域内）；代价：协议复杂、资源消耗更大。'),
   ('## 二、邻居建立',
    'Hello 包发现邻居 → 协商参数（Area ID、Hello/Dead 时间、认证）→ 选举 DR/BDR → 数据库同步 → Full。\n\n'
-   '> [!CAUTION] MTU 不一致会卡在 ExStart\n> DBD 报文交换时 MTU 不匹配会导致邻居无法进入 Full。'),
+   + FIG_OSPF_FSM + '\n\n'
+   '**状态机最大的价值是定位**——邻居建不起来时，先看它停在哪一步：\n\n'
+   '| 停在 | 通常原因 |\n| --- | --- |\n'
+   '| Init | 只收到对方 Hello，对方收不到我的：单向可达、认证不匹配 |\n'
+   '| 2-Way | **正常**。广播网里非 DR/BDR 的两台路由器本来就只到这一步 |\n'
+   '| ExStart | **MTU 不一致**，DBD 报文交换卡住 |\n'
+   '| Exchange / Loading | LSA 传输异常，查链路丢包 |\n\n'
+   '> [!CAUTION] 卡在 2-Way 不一定是故障\n'
+   '> 这是最容易误判的一个。广播网段上只有 DR 和 BDR 会与所有路由器建立 Full，'
+   '其余路由器两两之间停在 2-Way 是设计如此。'),
   ('## 三、LSA 与区域',
    '| LSA 类型 | 产生者 | 作用 |\n| --- | --- | --- |\n'
    '| Type 1 | 每台路由器 | 区域内链路状态 |\n'
@@ -152,7 +271,11 @@ write(
  [
   ('## 一、Anycast 原理',
    '多个数据中心宣告相同前缀（例如 `198.51.100.0/24`），互联网路由按最短 AS Path 选择最近节点。\n\n'
-   '典型用途：DNS 根服务器、CDN 边缘、公共 DNS。'),
+   '典型用途：DNS 根服务器、CDN 边缘、公共 DNS。\n\n'
+   + FIG_ANYCAST + '\n\n'
+   '和 DNS 调度最大的区别是**调度发生在路由层**：客户端拿到的始终是同一个 IP，'
+   '到底落到哪个机房由 BGP 决定，客户端完全无感，也绕不开。这带来两个特性——'
+   '**生效快**（路由收敛是秒级，不受 DNS 缓存影响）、**抗 DDoS**（攻击流量被天然分散到各节点）。'),
   ('## 二、与 DNS 调度比较',
    '| 维度 | Anycast | DNS 调度 |\n| --- | --- | --- |\n'
    '| 决策层 | 网络层 | 应用层 |\n'
@@ -228,7 +351,12 @@ write(
    '| 语音/视频 | 低延迟低丢包链路优先 |\n'
    '| 关键业务 | 专线优先，Internet 备份 |\n'
    '| 大文件/备份 | 廉价 Internet |\n\n'
-   '策略要考虑链路质量探针的准确性与切换抖动。'),
+   + FIG_SDWAN + '\n\n'
+   '和传统主备最大的差别：**主备模式下备用链路平时完全闲置**，而 SD-WAN 按应用把流量分到各条链路上，'
+   '每条都在干活。\n\n'
+   '> [!WARNING] 探针准确性和切换抖动是实际难点\n'
+   '> 探测周期太长，故障发现慢；太短，链路质量轻微波动就触发切换，反而造成抖动。'
+   '实践中要加**滞后区间**——劣化到阈值才切走，恢复到明显更好才切回，和水位线是同一个道理。'),
   ('## 四、风险与边界',
    '> [!CAUTION] 别把 SD-WAN 当安全边界\n> 隧道加密解决传输安全，但分支本地的访问控制、终端安全仍需独立设计。\n\n'
    '控制器可用性也至关重要：它挂了不一定断网，但策略变更与新分支上线会受阻。'),
