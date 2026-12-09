@@ -23,6 +23,32 @@ summary: gRPC 的传输基础：HTTP/2 流与帧、Protobuf 序列化、截止�
 路径形如 `/package.Service/Method`，metadata 对应 HTTP/2 header。
 
 <figure class="fig">
+<svg viewBox="0 0 760 250" class="dg" role="img" aria-label="图 2：gRPC 的四种调用模式，都承载在 HTTP/2 的流上">
+<text class="th" x="380" y="34" text-anchor="middle">四种调用模式，都跑在 HTTP/2 的流上</text>
+<rect class="b1" x="40" y="56" width="330" height="60" rx="9"/>
+<text class="tb" x="205" y="76" text-anchor="middle" dominant-baseline="middle">一元 Unary</text>
+<text class="ts" x="205" y="96" text-anchor="middle" dominant-baseline="middle">请求 1 → 响应 1</text>
+<rect class="b2" x="390" y="56" width="330" height="60" rx="9"/>
+<text class="tb" x="555" y="76" text-anchor="middle" dominant-baseline="middle">服务端流</text>
+<text class="ts" x="555" y="96" text-anchor="middle" dominant-baseline="middle">请求 1 → 响应 N</text>
+<rect class="b3" x="40" y="128" width="330" height="60" rx="9"/>
+<text class="tb" x="205" y="148" text-anchor="middle" dominant-baseline="middle">客户端流</text>
+<text class="ts" x="205" y="168" text-anchor="middle" dominant-baseline="middle">请求 N → 响应 1</text>
+<rect class="b5" x="390" y="128" width="330" height="60" rx="9"/>
+<text class="tb" x="555" y="148" text-anchor="middle" dominant-baseline="middle">双向流</text>
+<text class="ts" x="555" y="168" text-anchor="middle" dominant-baseline="middle">请求 N ↔ 响应 N，互不等待</text>
+<rect class="bg" x="40" y="200" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="217" text-anchor="middle" dominant-baseline="middle">每次调用占用一个 HTTP/2 流，所以并发不受 TCP 连接数限制</text>
+</svg>
+<figcaption>图 2：四种模式的差别只在"哪一侧可以发多条消息"</figcaption>
+</figure>
+
+四种模式的差别只在「哪一侧可以发多条消息」。**每次调用占用一个 HTTP/2 流**，所以并发数不受 TCP 连接数限制——这正是 gRPC 不需要像 HTTP/1.1 那样开连接池的原因。
+
+> [!NOTE] 一条连接也有上限
+> HTTP/2 的 `SETTINGS_MAX_CONCURRENT_STREAMS` 限制了同时活跃的流数（服务端常见 100～250）。高并发客户端仍需要多条连接，只是数量级比 HTTP/1.1 小得多。
+
+<figure class="fig">
 <svg viewBox="0 0 760 210" class="dg" role="img" aria-label="图 1：gRPC 调用映射为 HTTP/2 流，Deadline 贯穿两端">
 <text class="ts" x="380" y="24" text-anchor="middle">gRPC 依赖 HTTP/2，不只是 Protobuf</text>
 <rect class="b1" x="25" y="66" width="125" height="44" rx="9"/>

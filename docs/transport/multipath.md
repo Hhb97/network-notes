@@ -18,6 +18,32 @@ summary: MPTCP 与多路径传输：同时使用 Wi-Fi 和蜂窝网络，子流�
 MPTCP 让多条路径同时服务一条连接，切换时可平滑迁移。
 
 <figure class="fig">
+<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 2：一条 MPTCP 连接由 Wi-Fi 与蜂窝两条子流同时承载">
+<text class="th" x="380" y="34" text-anchor="middle">一条连接，多条子流</text>
+<rect class="b1" x="40" y="80" width="140" height="50" rx="9"/>
+<text class="tb" x="110" y="96" text-anchor="middle" dominant-baseline="middle">手机</text>
+<text class="ts" x="110" y="116" text-anchor="middle" dominant-baseline="middle">应用看到 1 条连接</text>
+<line class="l" x1="180" y1="95" x2="240" y2="75" marker-end="url(#arr)"/>
+<line class="l" x1="180" y1="115" x2="240" y2="135" marker-end="url(#arr)"/>
+<rect class="b2" x="240" y="56" width="180" height="38" rx="8"/>
+<text class="ts" x="330" y="75" text-anchor="middle" dominant-baseline="middle">子流 1：Wi-Fi</text>
+<rect class="b3" x="240" y="116" width="180" height="38" rx="8"/>
+<text class="ts" x="330" y="135" text-anchor="middle" dominant-baseline="middle">子流 2：5G</text>
+<line class="l" x1="420" y1="75" x2="480" y2="95" marker-end="url(#arr)"/>
+<line class="l" x1="420" y1="135" x2="480" y2="115" marker-end="url(#arr)"/>
+<rect class="b1" x="480" y="80" width="160" height="50" rx="9"/>
+<text class="tb" x="560" y="96" text-anchor="middle" dominant-baseline="middle">服务器</text>
+<text class="ts" x="560" y="116" text-anchor="middle" dominant-baseline="middle">同一条连接</text>
+<rect class="bg" x="40" y="166" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="184" text-anchor="middle" dominant-baseline="middle">Wi-Fi 断了，流量自动切到 5G，应用层的连接不断</text>
+<text class="ts" x="380" y="204" text-anchor="middle" dominant-baseline="middle">代价：中间设备可能不认识 MPTCP 选项，直接剥掉或丢弃</text>
+</svg>
+<figcaption>图 2：切换网络时连接不断，代价是对中间设备的兼容性要求</figcaption>
+</figure>
+
+关键在于**应用完全无感**：它看到的还是一个普通的 socket，子流的建立、调度和失效都在内核里完成。这也是 MPTCP 和应用层多连接方案最大的区别——后者要应用自己管理多条连接和数据分配。
+
+<figure class="fig">
 <svg viewBox="0 0 760 210" class="dg" role="img" aria-label="图 1：MPTCP 把一条连接拆成多条子流，调度器决定包去哪条路">
 <text class="ts" x="380" y="24" text-anchor="middle">多路径不是简单地开两条 TCP</text>
 <rect class="b1" x="25" y="66" width="130" height="44" rx="9"/>

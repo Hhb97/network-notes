@@ -54,6 +54,32 @@ summary: 零信任落地：服务身份、mTLS、微分段与策略引擎，理�
 
 服务网格（Istio/Linkerd）常把 mTLS 做成基础设施能力。
 
+<figure class="fig">
+<svg viewBox="0 0 760 240" class="dg" role="img" aria-label="图 2：边界模型与零信任的差别在于信任的依据是位置还是身份">
+<text class="th" x="380" y="34" text-anchor="middle">边界模型 vs 零信任</text>
+<rect class="bg" x="40" y="56" width="330" height="110" rx="10"/>
+<text class="th" x="205" y="76" text-anchor="middle">传统边界</text>
+<rect class="b3" x="60" y="90" width="290" height="30" rx="7"/>
+<text class="ts" x="205" y="105" text-anchor="middle" dominant-baseline="middle">防火墙：进来就信任</text>
+<rect class="b4" x="60" y="128" width="290" height="30" rx="7"/>
+<text class="ts" x="205" y="143" text-anchor="middle" dominant-baseline="middle">内网横向移动无阻拦</text>
+<rect class="bg" x="390" y="56" width="330" height="110" rx="10"/>
+<text class="th" x="555" y="76" text-anchor="middle">零信任</text>
+<rect class="b2" x="410" y="90" width="290" height="30" rx="7"/>
+<text class="ts" x="555" y="105" text-anchor="middle" dominant-baseline="middle">每次请求都验身份</text>
+<rect class="b2" x="410" y="128" width="290" height="30" rx="7"/>
+<text class="ts" x="555" y="143" text-anchor="middle" dominant-baseline="middle">按身份微分段，默认拒绝</text>
+<rect class="bg" x="40" y="178" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="196" text-anchor="middle" dominant-baseline="middle">边界模型假设内网可信，一旦攻破就畅通无阻</text>
+<text class="ts" x="380" y="216" text-anchor="middle" dominant-baseline="middle">零信任把信任从「位置」移到「身份」，mTLS 是最常见的落地手段</text>
+</svg>
+<figcaption>图 2：信任的依据从"你在哪"换成"你是谁"</figcaption>
+</figure>
+
+核心变化是**信任的依据**：边界模型信任「位置」——只要在内网就放行；零信任信任「身份」——每次请求都要证明你是谁、有没有权限。
+
+这个区别在横向移动时体现得最清楚：攻破一台内网机器后，边界模型下攻击者可以随意访问其他服务；零信任下他拿不到对应服务的身份凭证，依然进不去。
+
 ## 三、微分段
 
 微分段把数据中心网络细分到工作负载级别：

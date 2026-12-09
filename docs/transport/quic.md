@@ -18,6 +18,32 @@ HTTP/2 复用一条 TCP 连接，TCP 保证字节流有序：一个丢包会阻�
 另外 TCP 握手 + TLS 握手需要多个 RTT，QUIC 把两者合并，1-RTT 甚至 0-RTT 建连。
 
 <figure class="fig">
+<svg viewBox="0 0 760 250" class="dg" role="img" aria-label="图 2：建连往返次数对比，QUIC 把传输握手与 TLS 握手合并">
+<text class="th" x="380" y="34" text-anchor="middle">建连要几个 RTT</text>
+<text class="ts" x="40" y="69" dominant-baseline="middle">TCP + TLS 1.2</text>
+<rect class="b4" x="190" y="56" width="330" height="26" rx="7"/>
+<text class="tm" x="355" y="69" text-anchor="middle" dominant-baseline="middle">3 RTT</text>
+<text class="ts" x="40" y="107" dominant-baseline="middle">TCP + TLS 1.3</text>
+<rect class="b3" x="190" y="94" width="220" height="26" rx="7"/>
+<text class="tm" x="300" y="107" text-anchor="middle" dominant-baseline="middle">2 RTT</text>
+<text class="ts" x="40" y="145" dominant-baseline="middle">QUIC 首次</text>
+<rect class="b2" x="190" y="132" width="110" height="26" rx="7"/>
+<text class="tm" x="245" y="145" text-anchor="middle" dominant-baseline="middle">1 RTT</text>
+<text class="ts" x="40" y="183" dominant-baseline="middle">QUIC 0-RTT</text>
+<rect class="b2" x="190" y="170" width="30" height="26" rx="7"/>
+<text class="ta" x="235" y="183" dominant-baseline="middle">0 RTT（但可被重放）</text>
+<rect class="bg" x="40" y="210" width="680" height="30" rx="9"/>
+<text class="ts" x="380" y="225" text-anchor="middle" dominant-baseline="middle">QUIC 把传输握手与 TLS 握手合并成一次往返</text>
+</svg>
+<figcaption>图 2：省下的 RTT 在高延迟链路上最明显，跨地域尤其值</figcaption>
+</figure>
+
+跨地域场景收益最明显：RTT 50 ms 时，TCP + TLS 1.2 光握手就要 150 ms，而 QUIC 只要 50 ms。对首屏加载这种"一次性"开销，省下的 100 ms 是实打实的。
+
+> [!NOTE] 同机房场景收益很小
+> RTT 只有零点几毫秒时，省两个 RTT 等于省 1 ms，完全看不出来。QUIC 的价值随 RTT 线性放大，所以它是**面向公网和移动网络**的优化，不是通用加速。
+
+<figure class="fig">
 <svg viewBox="0 0 760 210" class="dg" role="img" aria-label="图 1：QUIC 把可靠流、加密与连接管理放在 UDP 之上">
 <text class="ts" x="380" y="24" text-anchor="middle">QUIC 是传输层重构，不是 HTTP 小改动</text>
 <rect class="b1" x="25" y="66" width="125" height="44" rx="9"/>
@@ -87,7 +113,7 @@ curl --http3 -v https://example.com 2>&1 | grep -i "quic\|http/3"
 
 ## 进阶：丢包恢复的差异
 
-TCP 用序号标识数据，重传包的序号与原始包相同，导致「重传歧义」（ Samoa 问题）：收到多个相同序号时，RTT 样本难以计算。
+TCP 用序号标识数据，重传包的序号与原始包相同，于是产生「重传歧义」：收到 ACK 时无法判断它确认的是原始包还是重传包，RTT 样本因此不可靠（TCP 的应对是 Karn 算法——直接丢弃重传报文的 RTT 样本）。
 
 QUIC 使用单调递增的 Packet Number，重传数据放在新包里，并保留原 Frame 的流偏移。这样接收端能准确区分原始传输与重传，RTT 估计更可靠。
 

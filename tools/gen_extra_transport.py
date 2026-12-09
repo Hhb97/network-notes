@@ -2,6 +2,96 @@
 """补充 4 篇传输与应用/安全专题。"""
 from pagegen import write, fig
 
+# 页内第二张图：手写 SVG（pagegen.fig 只支持单行方块流程图）。
+# 注意 <figure> 内部不能有空行，check.py 会校验。
+FIG_QUIC_RTT = '''<figure class="fig">
+<svg viewBox="0 0 760 250" class="dg" role="img" aria-label="图 2：建连往返次数对比，QUIC 把传输握手与 TLS 握手合并">
+<text class="th" x="380" y="34" text-anchor="middle">建连要几个 RTT</text>
+<text class="ts" x="40" y="69" dominant-baseline="middle">TCP + TLS 1.2</text>
+<rect class="b4" x="190" y="56" width="330" height="26" rx="7"/>
+<text class="tm" x="355" y="69" text-anchor="middle" dominant-baseline="middle">3 RTT</text>
+<text class="ts" x="40" y="107" dominant-baseline="middle">TCP + TLS 1.3</text>
+<rect class="b3" x="190" y="94" width="220" height="26" rx="7"/>
+<text class="tm" x="300" y="107" text-anchor="middle" dominant-baseline="middle">2 RTT</text>
+<text class="ts" x="40" y="145" dominant-baseline="middle">QUIC 首次</text>
+<rect class="b2" x="190" y="132" width="110" height="26" rx="7"/>
+<text class="tm" x="245" y="145" text-anchor="middle" dominant-baseline="middle">1 RTT</text>
+<text class="ts" x="40" y="183" dominant-baseline="middle">QUIC 0-RTT</text>
+<rect class="b2" x="190" y="170" width="30" height="26" rx="7"/>
+<text class="ta" x="235" y="183" dominant-baseline="middle">0 RTT（但可被重放）</text>
+<rect class="bg" x="40" y="210" width="680" height="30" rx="9"/>
+<text class="ts" x="380" y="225" text-anchor="middle" dominant-baseline="middle">QUIC 把传输握手与 TLS 握手合并成一次往返</text>
+</svg>
+<figcaption>图 2：省下的 RTT 在高延迟链路上最明显，跨地域尤其值</figcaption>
+</figure>'''
+
+FIG_MPTCP = '''<figure class="fig">
+<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 2：一条 MPTCP 连接由 Wi-Fi 与蜂窝两条子流同时承载">
+<text class="th" x="380" y="34" text-anchor="middle">一条连接，多条子流</text>
+<rect class="b1" x="40" y="80" width="140" height="50" rx="9"/>
+<text class="tb" x="110" y="96" text-anchor="middle" dominant-baseline="middle">手机</text>
+<text class="ts" x="110" y="116" text-anchor="middle" dominant-baseline="middle">应用看到 1 条连接</text>
+<line class="l" x1="180" y1="95" x2="240" y2="75" marker-end="url(#arr)"/>
+<line class="l" x1="180" y1="115" x2="240" y2="135" marker-end="url(#arr)"/>
+<rect class="b2" x="240" y="56" width="180" height="38" rx="8"/>
+<text class="ts" x="330" y="75" text-anchor="middle" dominant-baseline="middle">子流 1：Wi-Fi</text>
+<rect class="b3" x="240" y="116" width="180" height="38" rx="8"/>
+<text class="ts" x="330" y="135" text-anchor="middle" dominant-baseline="middle">子流 2：5G</text>
+<line class="l" x1="420" y1="75" x2="480" y2="95" marker-end="url(#arr)"/>
+<line class="l" x1="420" y1="135" x2="480" y2="115" marker-end="url(#arr)"/>
+<rect class="b1" x="480" y="80" width="160" height="50" rx="9"/>
+<text class="tb" x="560" y="96" text-anchor="middle" dominant-baseline="middle">服务器</text>
+<text class="ts" x="560" y="116" text-anchor="middle" dominant-baseline="middle">同一条连接</text>
+<rect class="bg" x="40" y="166" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="184" text-anchor="middle" dominant-baseline="middle">Wi-Fi 断了，流量自动切到 5G，应用层的连接不断</text>
+<text class="ts" x="380" y="204" text-anchor="middle" dominant-baseline="middle">代价：中间设备可能不认识 MPTCP 选项，直接剥掉或丢弃</text>
+</svg>
+<figcaption>图 2：切换网络时连接不断，代价是对中间设备的兼容性要求</figcaption>
+</figure>'''
+
+FIG_GRPC_MODES = '''<figure class="fig">
+<svg viewBox="0 0 760 250" class="dg" role="img" aria-label="图 2：gRPC 的四种调用模式，都承载在 HTTP/2 的流上">
+<text class="th" x="380" y="34" text-anchor="middle">四种调用模式，都跑在 HTTP/2 的流上</text>
+<rect class="b1" x="40" y="56" width="330" height="60" rx="9"/>
+<text class="tb" x="205" y="76" text-anchor="middle" dominant-baseline="middle">一元 Unary</text>
+<text class="ts" x="205" y="96" text-anchor="middle" dominant-baseline="middle">请求 1 → 响应 1</text>
+<rect class="b2" x="390" y="56" width="330" height="60" rx="9"/>
+<text class="tb" x="555" y="76" text-anchor="middle" dominant-baseline="middle">服务端流</text>
+<text class="ts" x="555" y="96" text-anchor="middle" dominant-baseline="middle">请求 1 → 响应 N</text>
+<rect class="b3" x="40" y="128" width="330" height="60" rx="9"/>
+<text class="tb" x="205" y="148" text-anchor="middle" dominant-baseline="middle">客户端流</text>
+<text class="ts" x="205" y="168" text-anchor="middle" dominant-baseline="middle">请求 N → 响应 1</text>
+<rect class="b5" x="390" y="128" width="330" height="60" rx="9"/>
+<text class="tb" x="555" y="148" text-anchor="middle" dominant-baseline="middle">双向流</text>
+<text class="ts" x="555" y="168" text-anchor="middle" dominant-baseline="middle">请求 N ↔ 响应 N，互不等待</text>
+<rect class="bg" x="40" y="200" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="217" text-anchor="middle" dominant-baseline="middle">每次调用占用一个 HTTP/2 流，所以并发不受 TCP 连接数限制</text>
+</svg>
+<figcaption>图 2：四种模式的差别只在"哪一侧可以发多条消息"</figcaption>
+</figure>'''
+
+FIG_ZERO_TRUST = '''<figure class="fig">
+<svg viewBox="0 0 760 240" class="dg" role="img" aria-label="图 2：边界模型与零信任的差别在于信任的依据是位置还是身份">
+<text class="th" x="380" y="34" text-anchor="middle">边界模型 vs 零信任</text>
+<rect class="bg" x="40" y="56" width="330" height="110" rx="10"/>
+<text class="th" x="205" y="76" text-anchor="middle">传统边界</text>
+<rect class="b3" x="60" y="90" width="290" height="30" rx="7"/>
+<text class="ts" x="205" y="105" text-anchor="middle" dominant-baseline="middle">防火墙：进来就信任</text>
+<rect class="b4" x="60" y="128" width="290" height="30" rx="7"/>
+<text class="ts" x="205" y="143" text-anchor="middle" dominant-baseline="middle">内网横向移动无阻拦</text>
+<rect class="bg" x="390" y="56" width="330" height="110" rx="10"/>
+<text class="th" x="555" y="76" text-anchor="middle">零信任</text>
+<rect class="b2" x="410" y="90" width="290" height="30" rx="7"/>
+<text class="ts" x="555" y="105" text-anchor="middle" dominant-baseline="middle">每次请求都验身份</text>
+<rect class="b2" x="410" y="128" width="290" height="30" rx="7"/>
+<text class="ts" x="555" y="143" text-anchor="middle" dominant-baseline="middle">按身份微分段，默认拒绝</text>
+<rect class="bg" x="40" y="178" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="196" text-anchor="middle" dominant-baseline="middle">边界模型假设内网可信，一旦攻破就畅通无阻</text>
+<text class="ts" x="380" y="216" text-anchor="middle" dominant-baseline="middle">零信任把信任从「位置」移到「身份」，mTLS 是最常见的落地手段</text>
+</svg>
+<figcaption>图 2：信任的依据从"你在哪"换成"你是谁"</figcaption>
+</figure>'''
+
 write(
  'transport/quic','深入',['QUIC','HTTP3','连接迁移','0RTT','丢包恢复'],
  'QUIC 与 HTTP/3：基于 UDP 的可靠传输、连接 ID 与独立流控，解决 TCP 队头阻塞和连接迁移问题。',
@@ -12,7 +102,13 @@ write(
  [
   ('## 一、为什么需要 QUIC',
    'HTTP/2 复用一条 TCP 连接，TCP 保证字节流有序：一个丢包会阻塞所有流。QUIC 把流做成独立可靠通道，丢包只影响对应流。\n\n'
-   '另外 TCP 握手 + TLS 握手需要多个 RTT，QUIC 把两者合并，1-RTT 甚至 0-RTT 建连。'),
+   '另外 TCP 握手 + TLS 握手需要多个 RTT，QUIC 把两者合并，1-RTT 甚至 0-RTT 建连。\n\n'
+   + FIG_QUIC_RTT + '\n\n'
+   '跨地域场景收益最明显：RTT 50 ms 时，TCP + TLS 1.2 光握手就要 150 ms，而 QUIC 只要 50 ms。'
+   '对首屏加载这种"一次性"开销，省下的 100 ms 是实打实的。\n\n'
+   '> [!NOTE] 同机房场景收益很小\n'
+   '> RTT 只有零点几毫秒时，省两个 RTT 等于省 1 ms，完全看不出来。QUIC 的价值随 RTT 线性放大，'
+   '所以它是**面向公网和移动网络**的优化，不是通用加速。'),
   ('## 二、核心机制',
    '- **Connection ID**：连接身份与地址解耦；\n'
    '- **独立流控**：每流与连接级双层窗口；\n'
@@ -50,13 +146,13 @@ write(
    '握手前的数据可能被攻击者重放，因此只适合幂等请求。'),
   ('QUIC 部署中常见的网络问题是什么？',
    'UDP 443 被防火墙限制、运营商对 UDP 限速，以及负载均衡不识别 Connection ID。')],
- example=('观察 HTTP/3', '''```bash
+ example=('观察 HTTP/3', r'''```bash
 curl --http3 -v https://example.com 2>&1 | grep -i "quic\|http/3"
 # 或浏览器 DevTools Network 列查看 Protocol: h3
 ```
 
 若看不到 h3，先确认服务端开启 QUIC、客户端支持，并确认 UDP 443 可达。'''),
- advanced=('丢包恢复的差异', '''TCP 用序号标识数据，重传包的序号与原始包相同，导致「重传歧义」（ Samoa 问题）：收到多个相同序号时，RTT 样本难以计算。
+ advanced=('丢包恢复的差异', '''TCP 用序号标识数据，重传包的序号与原始包相同，于是产生「重传歧义」：收到 ACK 时无法判断它确认的是原始包还是重传包，RTT 样本因此不可靠（TCP 的应对是 Karn 算法——直接丢弃重传报文的 RTT 样本）。
 
 QUIC 使用单调递增的 Packet Number，重传数据放在新包里，并保留原 Frame 的流偏移。这样接收端能准确区分原始传输与重传，RTT 估计更可靠。''')
 )
@@ -71,7 +167,10 @@ write(
  [
   ('## 一、为什么需要多路径',
    '手机同时有 Wi-Fi 与 4G/5G，数据中心有多条等价路径。单路径 TCP 只能选一条，切换时连接断开。\n\n'
-   'MPTCP 让多条路径同时服务一条连接，切换时可平滑迁移。'),
+   'MPTCP 让多条路径同时服务一条连接，切换时可平滑迁移。\n\n'
+   + FIG_MPTCP + '\n\n'
+   '关键在于**应用完全无感**：它看到的还是一个普通的 socket，子流的建立、调度和失效都在内核里完成。'
+   '这也是 MPTCP 和应用层多连接方案最大的区别——后者要应用自己管理多条连接和数据分配。'),
   ('## 二、子流与调度',
    '- 连接建立时协商 `MP_CAPABLE`；\n'
    '- 后续子流用 `MP_JOIN` 加入；\n'
@@ -135,7 +234,13 @@ write(
    '| Server streaming | 一个请求，多个响应帧 |\n'
    '| Client streaming | 多个请求帧，一个响应 |\n'
    '| Bidirectional | 双方持续发送帧 |\n\n'
-   '路径形如 `/package.Service/Method`，metadata 对应 HTTP/2 header。'),
+   '路径形如 `/package.Service/Method`，metadata 对应 HTTP/2 header。\n\n'
+   + FIG_GRPC_MODES + '\n\n'
+   '四种模式的差别只在「哪一侧可以发多条消息」。**每次调用占用一个 HTTP/2 流**，'
+   '所以并发数不受 TCP 连接数限制——这正是 gRPC 不需要像 HTTP/1.1 那样开连接池的原因。\n\n'
+   '> [!NOTE] 一条连接也有上限\n'
+   '> HTTP/2 的 `SETTINGS_MAX_CONCURRENT_STREAMS` 限制了同时活跃的流数（服务端常见 100～250）。'
+   '高并发客户端仍需要多条连接，只是数量级比 HTTP/1.1 小得多。'),
   ('## 二、流控与背压',
    'HTTP/2 的 `WINDOW_UPDATE` 控制发送窗口。gRPC 客户端接收慢时，窗口不更新，服务端发送会被阻塞。\n\n'
    '> [!NOTE] 应用级背压\n> gRPC 库通常会把流控映射到应用层背压；业务 handler 要正确处理取消，否则消息会在缓冲区堆积。'),
@@ -200,7 +305,12 @@ write(
    '- 双向证书验证：客户端和服务端互相证明身份；\n'
    '- 加密传输：防止窃听与篡改；\n'
    '- 与策略结合：证书中的身份决定能访问哪些服务。\n\n'
-   '服务网格（Istio/Linkerd）常把 mTLS 做成基础设施能力。'),
+   '服务网格（Istio/Linkerd）常把 mTLS 做成基础设施能力。\n\n'
+   + FIG_ZERO_TRUST + '\n\n'
+   '核心变化是**信任的依据**：边界模型信任「位置」——只要在内网就放行；零信任信任「身份」——'
+   '每次请求都要证明你是谁、有没有权限。\n\n'
+   '这个区别在横向移动时体现得最清楚：攻破一台内网机器后，边界模型下攻击者可以随意访问其他服务；'
+   '零信任下他拿不到对应服务的身份凭证，依然进不去。'),
   ('## 三、微分段',
    '微分段把数据中心网络细分到工作负载级别：\n\n'
    '| 层级 | 控制粒度 |\n| --- | --- |\n'
