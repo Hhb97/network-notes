@@ -24,25 +24,25 @@ Client → ACK(ack=y+1)        → Server
 <figure class="fig">
 <svg viewBox="0 0 760 210" class="dg" role="img" aria-label="图 1：TCP 连接状态主干，TIME_WAIT 出现在主动关闭侧">
 <text class="ts" x="380" y="24" text-anchor="middle">全双工决定了关闭要四次</text>
-<rect class="b1" x="25" y="62" width="150" height="44" rx="9"/>
-<rect class="b2" x="200" y="62" width="150" height="44" rx="9"/>
-<rect class="b3" x="375" y="62" width="150" height="44" rx="9"/>
-<rect class="b5" x="550" y="62" width="90" height="44" rx="9"/>
-<rect class="b1" x="665" y="62" width="70" height="44" rx="9"/>
-<line class="l" x1="175" y1="84" x2="200" y2="84" marker-end="url(#arr)"/>
-<line class="l" x1="350" y1="84" x2="375" y2="84" marker-end="url(#arr)"/>
-<line class="l" x1="525" y1="84" x2="550" y2="84" marker-end="url(#arr)"/>
-<line class="l" x1="640" y1="84" x2="665" y2="84" marker-end="url(#arr)"/>
-<text class="ts" x="100" y="75" text-anchor="middle" dominant-baseline="middle">CLOSED</text>
-<text class="ts" x="100" y="94" text-anchor="middle" dominant-baseline="middle">初始</text>
-<text class="ts" x="275" y="75" text-anchor="middle" dominant-baseline="middle">SYN_SENT</text>
-<text class="ts" x="275" y="94" text-anchor="middle" dominant-baseline="middle">发 SYN</text>
-<text class="ts" x="450" y="75" text-anchor="middle" dominant-baseline="middle">ESTABLISHED</text>
-<text class="ts" x="450" y="94" text-anchor="middle" dominant-baseline="middle">收发数据</text>
-<text class="ts" x="595" y="75" text-anchor="middle" dominant-baseline="middle">FIN_WAIT</text>
-<text class="ts" x="595" y="94" text-anchor="middle" dominant-baseline="middle">主动关闭</text>
-<text class="ts" x="700" y="75" text-anchor="middle" dominant-baseline="middle">TIME_WAIT</text>
-<text class="ts" x="700" y="94" text-anchor="middle" dominant-baseline="middle">2MSL</text>
+<rect class="b1" x="25" y="62" width="140" height="44" rx="9"/>
+<rect class="b2" x="185" y="62" width="145" height="44" rx="9"/>
+<rect class="b3" x="350" y="62" width="150" height="44" rx="9"/>
+<rect class="b5" x="520" y="62" width="100" height="44" rx="9"/>
+<rect class="b1" x="640" y="62" width="95" height="44" rx="9"/>
+<line class="l" x1="165" y1="84" x2="185" y2="84" marker-end="url(#arr)"/>
+<line class="l" x1="330" y1="84" x2="350" y2="84" marker-end="url(#arr)"/>
+<line class="l" x1="500" y1="84" x2="520" y2="84" marker-end="url(#arr)"/>
+<line class="l" x1="620" y1="84" x2="640" y2="84" marker-end="url(#arr)"/>
+<text class="ts" x="95" y="75" text-anchor="middle" dominant-baseline="middle">CLOSED</text>
+<text class="ts" x="95" y="94" text-anchor="middle" dominant-baseline="middle">初始</text>
+<text class="ts" x="257" y="75" text-anchor="middle" dominant-baseline="middle">SYN_SENT</text>
+<text class="ts" x="257" y="94" text-anchor="middle" dominant-baseline="middle">发 SYN</text>
+<text class="ts" x="425" y="75" text-anchor="middle" dominant-baseline="middle">ESTABLISHED</text>
+<text class="ts" x="425" y="94" text-anchor="middle" dominant-baseline="middle">收发数据</text>
+<text class="ts" x="570" y="75" text-anchor="middle" dominant-baseline="middle">FIN_WAIT</text>
+<text class="ts" x="570" y="94" text-anchor="middle" dominant-baseline="middle">主动关闭</text>
+<text class="ts" x="687" y="75" text-anchor="middle" dominant-baseline="middle">TIME_WAIT</text>
+<text class="ts" x="687" y="94" text-anchor="middle" dominant-baseline="middle">2MSL</text>
 <rect class="bg" x="20" y="178" width="720" height="24" rx="7"/>
 <text class="ts" x="380" y="190" text-anchor="middle" dominant-baseline="middle">2MSL 保证 ACK 可达 · SYN Cookie 防半开耗尽</text>
 </svg>
@@ -62,17 +62,56 @@ A → ACK → B        A: TIME_WAIT
 
 ## 三、TIME_WAIT 为什么必须有
 
-- 保证最后一个 ACK 能重传：若 B 没收到 ACK 会重发 FIN，A 还要能响应；
-- 让本次连接的旧报文在网络中失效，避免污染新连接。
+TIME_WAIT 出现在**主动关闭方**，要等 2MSL 才真正释放。它解决两个问题：
+
+**① 保证最后那个 ACK 能重传。** 如果 A 发完 ACK 就直接 CLOSED，而这个 ACK 在路上丢了，B 会重发 FIN——此时 A 已经不存在，只能回一个 RST，B 侧看到的就是异常关闭而不是正常关闭。
+
+<figure class="fig">
+<svg viewBox="0 0 760 290" class="dg" role="img" aria-label="图 2：最后一个 ACK 丢失时，B 会重发 FIN，A 必须还在 TIME_WAIT 才能响应">
+<rect class="b1" x="70" y="36" width="180" height="34" rx="9"/>
+<text class="tb" x="160" y="53" text-anchor="middle" dominant-baseline="middle">主动关闭方 A</text>
+<rect class="b2" x="510" y="36" width="180" height="34" rx="9"/>
+<text class="tb" x="600" y="53" text-anchor="middle" dominant-baseline="middle">被动关闭方 B</text>
+<line class="ld" x1="160" y1="70" x2="160" y2="255"/>
+<line class="ld" x1="600" y1="70" x2="600" y2="255"/>
+<text class="ts" x="380" y="92" text-anchor="middle">FIN</text>
+<line class="l" x1="160" y1="100" x2="600" y2="100" marker-end="url(#arr)"/>
+<text class="ts" x="150" y="118" text-anchor="end">FIN_WAIT_1</text>
+<text class="ts" x="380" y="132" text-anchor="middle">ACK</text>
+<line class="l" x1="600" y1="140" x2="160" y2="140" marker-end="url(#arr)"/>
+<text class="ts" x="150" y="158" text-anchor="end">FIN_WAIT_2</text>
+<text class="ts" x="380" y="172" text-anchor="middle">FIN</text>
+<line class="l" x1="600" y1="180" x2="160" y2="180" marker-end="url(#arr)"/>
+<text class="ts" x="610" y="172">LAST_ACK</text>
+<text class="ta" x="380" y="212" text-anchor="middle">ACK（如果这个丢了）</text>
+<line class="la" x1="160" y1="220" x2="600" y2="220" marker-end="url(#arr-a)"/>
+<text class="ts" x="150" y="238" text-anchor="end">TIME_WAIT 2MSL</text>
+<rect class="bg" x="40" y="252" width="680" height="32" rx="9"/>
+<text class="ts" x="380" y="268" text-anchor="middle" dominant-baseline="middle">B 会重发 FIN，A 必须还在才能再回一次 ACK，否则 B 收到的是 RST</text>
+</svg>
+<figcaption>图 2：TIME_WAIT 不是浪费，它是最后一个 ACK 的保险</figcaption>
+</figure>
+
+**② 让本次连接的旧报文在网络中失效。** 2MSL 之后，这条四元组上的所有残留报文都已超时丢弃，新连接即使复用同一个四元组也不会收到上一条连接的数据。
 
 > [!NOTE] 大量 TIME_WAIT 不一定是故障
-> 短连接高并发服务天然会有很多 TIME_WAIT。先看端口与内存是否耗尽，再考虑调优。
+> 短连接高并发服务天然会有很多 TIME_WAIT——每秒 1 万条短连接、MSL 30 秒的话，稳态就是 `10000 × 60 = 60 万` 条。先确认端口范围和内存是不是真的不够，再谈调优。
 
 ## 四、半开与 SYN 洪泛
 
-服务端收到 SYN 后分配传输控制块并回 SYN-ACK，进入 SYN_RCVD（半开）。攻击者伪造大量 SYN 可耗尽 backlog。
+服务端收到 SYN 后分配传输控制块并回 SYN-ACK，进入 SYN_RCVD（半开）。攻击者伪造源地址发大量 SYN，这些连接永远等不到第三次握手，会把半连接队列占满，正常用户的 SYN 就被丢弃。
 
-防护：SYN Cookie（不提前分配资源）、限制半开队列、启用防火墙速率限制。
+**SYN Cookie** 的思路是不提前分配资源：把连接信息编码进 SYN-ACK 的初始序号里，等客户端回 ACK 时再从序号反解出来重建状态。代价是放弃了一部分 TCP 选项协商。
+
+```bash
+# 半连接队列溢出会计数在这里
+netstat -s | grep -i "SYNs to LISTEN"
+# 开启 SYN Cookie（通常默认已开）
+sysctl net.ipv4.tcp_syncookies
+```
+
+> [!WARNING] SYN_RECV 暴涨不一定是攻击
+> 回程路径不通时，SYN-ACK 发得出去但 ACK 回不来，现象和 SYN 洪泛一模一样。先看源 IP 是否分散——攻击通常源地址高度随机，而路由问题的源地址是真实客户端。
 
 ## 例子：用 ss 看状态
 
@@ -85,14 +124,15 @@ ss -tan state syn-recv | wc -l
 
 一台正常服务上 CLOSE_WAIT 应接近 0；SYN_RECV 突然暴涨要查攻击或回程路径。
 
-## 深化：状态机是排查利器
+## 深化：四种异常状态各指向什么问题
 
-- `ss -tanp` 看到大量 SYN_RECV，先怀疑 SYN 洪泛或背向路径不通。
-- 大量 CLOSE_WAIT 表示本端应用没有正确 close，属于代码问题。
-- 大量 TIME_WAIT 通常是短连接负载，先看端口范围。
+- **CLOSE_WAIT 堆积**：本端收到 FIN 却没调用 close，是**应用代码 bug**，不是调优问题——通常是异常路径上漏了关闭。
+- **SYN_RECV 堆积**：SYN 洪泛，或回程路径不通导致 ACK 回不来。看源 IP 是否分散能区分两者。
+- **TIME_WAIT 堆积**：短连接负载的正常现象。只有在端口耗尽（`Cannot assign requested address`）时才需要处理。
+- **FIN_WAIT_2 堆积**：对端收到 FIN 后迟迟不发自己的 FIN，通常是对端应用卡住了。
 
-> [!TIP] MSL 不是固定秒数
-> 不同系统取值不同（常见 30～60 秒），TIME_WAIT 时长约为 2MSL。
+> [!TIP] 先问是哪一侧主动关闭
+> TIME_WAIT 永远落在主动关闭方。短连接服务让客户端主动关闭，TIME_WAIT 就分散到了客户端。
 
 ## 进阶：同时打开与同时关闭
 
@@ -102,22 +142,28 @@ TCP 支持双方同时发起 SYN（同时打开）与同时发送 FIN（同时�
 
 ## 常见坑
 
-1. 把 CLOSE_WAIT 当成正常状态不管
-2. 盲目调小 TIME_WAIT
-3. 认为四次挥手可以合并成三次
-4. 忽略 SYN backlog 大小
-5. 用 netstat 而不看状态含义
+1. **CLOSE_WAIT 当成正常状态不管** —— 它是应用没 close，调内核参数没有任何用
+2. **盲目调小 TIME_WAIT** —— 先确认是不是真的端口耗尽；`tcp_tw_reuse` 在 NAT 环境有副作用
+3. **认为四次挥手能合并成三次** —— 只有被动方没有待发数据时才可能合并 ACK 与 FIN
+4. **只看 backlog 不看溢出计数** —— `netstat -s` 里的 SYN 丢弃计数才是实锤
+5. **SYN_RECV 一涨就判定被攻击** —— 回程不通的现象完全一样
 
 ## 自测题
 
 > [!QUESTION] 三次握手交换了什么？
-> 双方的初始序号与窗口、MSS、SACK 等选项，确认收发能力正常。
+> 双方的初始序号，以及 MSS、窗口扩大因子、SACK permitted、时间戳等选项，同时确认两个方向都能收发。
 
-> [!QUESTION] 为什么挥手需要四次？
-> TCP 是全双工，每个方向必须单独关闭；被动方可能还有数据要发。
+> [!QUESTION] 为什么挥手需要四次？什么时候可能是三次？
+> TCP 全双工，每个方向要单独关闭。被动方收到 FIN 时如果已经没有待发数据，可以把 ACK 和自己的 FIN 合并成一个包，这时就是三次。
 
-> [!QUESTION] TIME_WAIT 的作用是什么？
-> 确保最后 ACK 能被重传，并让旧报文在网络中失效，避免污染新连接。
+> [!QUESTION] TIME_WAIT 的两个作用是什么？出现在哪一侧？
+> 保证最后一个 ACK 能重传（否则对端重发 FIN 时本端已消失，只能回 RST），以及让旧报文在网络中超时失效。它只出现在主动关闭方。
 
-> [!QUESTION] 大量 CLOSE_WAIT 通常说明什么？
-> 本端应用收到 FIN 后没有调用 close，属于应用代码问题。
+> [!QUESTION] 每秒 1 万条短连接、MSL 30 秒，稳态有多少 TIME_WAIT？
+> 约 60 万条（10000 × 2 × 30）。这是正常现象，只有在端口范围耗尽时才需要处理。
+
+> [!QUESTION] 大量 CLOSE_WAIT 说明什么？调内核参数有用吗？
+> 本端收到 FIN 后没有调用 close，是应用代码问题，通常在异常路径上漏了关闭。调任何内核参数都没用。
+
+> [!QUESTION] 怎么区分 SYN 洪泛和回程路径不通？
+> 两者都表现为 SYN_RECV 堆积。看源 IP 分布：攻击的源地址高度随机且分散，回程问题的源地址是真实客户端且相对集中。

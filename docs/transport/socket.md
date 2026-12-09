@@ -50,14 +50,43 @@ listen(fd, 128);
 <figcaption>图 1：Socket 只是入口，数据在内核缓冲与协议栈中流转</figcaption>
 </figure>
 
-## 二、缓冲区
+## 二、缓冲区：write 成功到底意味着什么
 
-- `SO_SNDBUF`：内核发送缓冲，写入成功不代表数据已发出；
-- `SO_RCVBUF`：内核接收缓冲，满时 TCP 会缩小通告窗口；
-- 设置值通常被内核加倍，并受 `rmem_max` / `wmem_max` 限制。
+<figure class="fig">
+<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 2：write 返回只代表数据进了内核发送缓冲，离对端收到还有三步">
+<text class="th" x="380" y="34" text-anchor="middle">write() 返回只代表数据进了发送缓冲</text>
+<rect class="b1" x="30" y="56" width="125" height="44" rx="9"/>
+<text class="ts" x="92" y="78" text-anchor="middle" dominant-baseline="middle">应用 write()</text>
+<line class="l" x1="155" y1="78" x2="180" y2="78" marker-end="url(#arr)"/>
+<rect class="b2" x="180" y="56" width="135" height="44" rx="9"/>
+<text class="ts" x="247" y="78" text-anchor="middle" dominant-baseline="middle">内核 sndbuf</text>
+<line class="l" x1="315" y1="78" x2="340" y2="78" marker-end="url(#arr)"/>
+<rect class="b3" x="340" y="56" width="110" height="44" rx="9"/>
+<text class="ts" x="395" y="78" text-anchor="middle" dominant-baseline="middle">网络</text>
+<line class="l" x1="450" y1="78" x2="475" y2="78" marker-end="url(#arr)"/>
+<rect class="b2" x="475" y="56" width="135" height="44" rx="9"/>
+<text class="ts" x="542" y="78" text-anchor="middle" dominant-baseline="middle">内核 rcvbuf</text>
+<line class="l" x1="610" y1="78" x2="635" y2="78" marker-end="url(#arr)"/>
+<rect class="b1" x="635" y="56" width="100" height="44" rx="9"/>
+<text class="ts" x="685" y="78" text-anchor="middle" dominant-baseline="middle">对端 read()</text>
+<line class="la" x1="247" y1="100" x2="247" y2="126" marker-end="url(#arr-a)"/>
+<text class="ta" x="247" y="142" text-anchor="middle">write() 在这里就返回了</text>
+<rect class="bg" x="30" y="164" width="705" height="56" rx="9"/>
+<text class="ts" x="380" y="184" text-anchor="middle" dominant-baseline="middle">所以 write 成功不代表对端收到，甚至不代表已经发出去</text>
+<text class="ts" x="380" y="206" text-anchor="middle" dominant-baseline="middle">要确认送达只能靠应用层 ACK；SO_SNDBUF 大只是能多攒一点，不会更快</text>
+</svg>
+<figcaption>图 2：四个阶段里 write() 只覆盖第一步</figcaption>
+</figure>
+
+- `SO_SNDBUF`：内核发送缓冲。**写入成功只代表数据拷进了这块缓冲**，没发出去，更没被收到；
+- `SO_RCVBUF`：内核接收缓冲。它满了之后 TCP 会把通告窗口缩小，最终缩到 0 让对端停发；
+- 设置值通常被内核**加倍**（用于记账开销），并受 `rmem_max` / `wmem_max` 限制，所以 `getsockopt` 读回来的值和你设的往往不一样。
+
+> [!WARNING] 显式设置会关掉内核的自动调节
+> Linux 默认在 `tcp_rmem` / `tcp_wmem` 给的区间里动态伸缩缓冲。一旦调用 `setsockopt` 显式设定，这个 socket 的自动调节就关闭了——而你拍的值往往小于自动调节的上限，等于**封死了往上调的空间**。绝大多数情况下不要设，让内核自己调。
 
 > [!NOTE] 缓冲不是越大越好
-> 过大会增加排队延迟；先用 BDP 估算，再实测。
+> 过大会增加排队延迟（bufferbloat）；先用 BDP 估算，再实测。
 
 ## 三、阻塞与非阻塞
 

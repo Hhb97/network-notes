@@ -68,11 +68,40 @@ summary: UDP 的首部、校验和与无连接语义：为什么 DNS、音视频
 
 QUIC 正是在用户态实现了这一整套机制。
 
-## 四、UDP 的坑
+## 四、UDP 的坑：分片放大丢包
 
-- 大数据报会被 IP 分片，任一片丢失整包作废；
-- 没有拥塞控制，滥用会加剧网络拥塞；
-- NAT 映射超时较短，长连接需要保活。
+最容易被低估的一条是**分片**。以太网 MTU 1500，去掉 IP 首部 20 字节，一个 UDP 数据报超过约 1472 字节就会被 IP 分片。
+
+<figure class="fig">
+<svg viewBox="0 0 760 244" class="dg" role="img" aria-label="图 2：UDP 数据报被 IP 分片后，任一分片丢失会导致整个数据报作废">
+<text class="th" x="380" y="34" text-anchor="middle">IP 分片：丢一片，整个数据报作废</text>
+<rect class="b2" x="40" y="56" width="180" height="44" rx="9"/>
+<text class="ts" x="130" y="78" text-anchor="middle" dominant-baseline="middle">UDP 3000 字节</text>
+<line class="l" x1="220" y1="78" x2="260" y2="78" marker-end="url(#arr)"/>
+<rect class="b1" x="260" y="56" width="140" height="44" rx="9"/>
+<text class="tm" x="330" y="78" text-anchor="middle" dominant-baseline="middle">片 1  1480B</text>
+<rect class="b1" x="410" y="56" width="140" height="44" rx="9"/>
+<text class="tm" x="480" y="78" text-anchor="middle" dominant-baseline="middle">片 2  1480B</text>
+<rect class="b4" x="560" y="56" width="140" height="44" rx="9"/>
+<text class="tm" x="630" y="78" text-anchor="middle" dominant-baseline="middle">片 3  丢失</text>
+<line class="l" x1="330" y1="100" x2="400" y2="128" marker-end="url(#arr)"/>
+<line class="l" x1="480" y1="100" x2="480" y2="128" marker-end="url(#arr)"/>
+<line class="la" x1="630" y1="100" x2="560" y2="128" marker-end="url(#arr-a)"/>
+<rect class="b4" x="260" y="130" width="440" height="44" rx="9"/>
+<text class="tb" x="480" y="152" text-anchor="middle" dominant-baseline="middle">重组失败，3000 字节全部丢弃</text>
+<text class="ts" x="380" y="192" text-anchor="middle">丢包率 1% 的链路，分 3 片后整包丢失率升到约 3%</text>
+<rect class="bg" x="40" y="204" width="680" height="30" rx="9"/>
+<text class="ts" x="380" y="219" text-anchor="middle" dominant-baseline="middle">所以 QUIC 把初始包控制在 1200 字节内，避开分片</text>
+</svg>
+<figcaption>图 2：分片放大了丢包的影响——片数越多，整包存活率越低</figcaption>
+</figure>
+
+**分片丢失不会单独重传**——IP 层没有重传机制，任何一片丢了，整个数据报都重组不出来，上层应用**什么都收不到**，连"收到一半"都没有。所以链路丢包率 1% 时，分成 3 片的数据报实际丢失率接近 3%。
+
+另外两条：
+
+- **没有拥塞控制**，滥用会加剧网络拥塞，也更容易被运营商限速；
+- **NAT 映射超时短**（常见 30 秒～2 分钟，远短于 TCP），长连接必须定期发保活包。
 
 ## 例子：DNS 查询的 UDP 包
 
