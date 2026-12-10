@@ -108,15 +108,39 @@ dig +trace example.com              # 从根开始逐级解析，定位是哪一
 
 ## 例子：交叉验证解析
 
+怀疑 DNS 有问题时，三个地方分别查一次，看结果一不一致：
+
 ```bash
+# 1 本机当前用的解析器
 dig example.com A +short
-dig example.com A @1.1.1.1 +short
-dig example.com A @8.8.8.8 +short
-dig +trace example.com
-cat /etc/hosts   # Windows: C:\Windows\System32\drivers\etc\hosts
+
+# 2 绕过本地缓存，直接问公共 DNS
+dig @8.8.8.8 example.com A +short
+
+# 3 直接问权威服务器，拿到的是「真相」
+dig @$(dig example.com NS +short | head -1) example.com A +short
 ```
 
-若只有某个递归服务器返回异常 IP，问题多半在该解析器或其上游。
+三个结果对照着看：
+
+| 情况 | 说明 |
+| --- | --- |
+| 三个一致 | 解析没问题，去查别的层 |
+| 1 和 2、3 不同 | 本地缓存或本地解析器有问题 |
+| 1、2 和 3 不同 | 递归解析器缓存了旧记录，等 TTL 过期 |
+| 3 本身就是错的 | 权威服务器上的记录改错了 |
+
+**看 TTL 能知道还要等多久：**
+
+```bash
+dig example.com A | grep -A1 'ANSWER SECTION'
+# example.com.  243  IN  A  93.184.216.34
+#               ↑ 这条记录在缓存里还能活 243 秒
+```
+
+**这个数每次查都在减小**，减到 0 时解析器会去重新查。所以「改了 DNS 但没生效」的等待时间，上限就是记录原本的 TTL。
+
+一个常被忽略的点：**TTL 是从权威服务器返回时开始算的，不是从你改记录时算的**。如果某个递归解析器在你改记录前一秒刚缓存了一份 TTL 3600 的记录，它会再用整整一小时——**所以计划内的切换要提前把 TTL 调小，比如提前一天改成 60 秒**。
 
 ## 深化：DNS 是应用层的第一跳
 
@@ -129,13 +153,43 @@ cat /etc/hosts   # Windows: C:\Windows\System32\drivers\etc\hosts
 
 ## 进阶：DNS 负载均衡与故障转移
 
-很多服务用 DNS 返回多个 A 记录实现简单负载均衡。要注意：
+用 DNS 做故障转移，切换窗口比想象中长得多：
 
-- 客户端与递归解析器都会缓存，故障切换受 TTL 限制；
-- 多个 IP 并不能按请求粒度精确调度；
-- 单个 IP 故障时，只能依赖客户端重试或健康检查更新 DNS。
+<figure class="fig">
+<svg viewBox="0 0 760 276" class="dg" role="img" aria-label="图 3：DNS 故障转移的实际生效时间由多段叠加">
+<text class="th" x="380" y="28" text-anchor="middle">改完 DNS 到流量真的切走，中间有四段</text>
+<text class="ts" x="24" y="76" dominant-baseline="middle">① 健康检查发现</text>
+<rect class="b1" x="190" y="62" width="80" height="26" rx="5"/>
+<text class="ts" x="282" y="76" dominant-baseline="middle">30 秒，三次检查失败才判定</text>
+<text class="ts" x="24" y="112" dominant-baseline="middle">② 权威记录更新</text>
+<rect class="b2" x="190" y="98" width="30" height="26" rx="5"/>
+<text class="ts" x="232" y="112" dominant-baseline="middle">几秒</text>
+<text class="ts" x="24" y="148" dominant-baseline="middle">③ 递归解析器缓存过期</text>
+<rect class="b4" x="190" y="134" width="380" height="26" rx="5"/>
+<text class="ts" x="582" y="148" dominant-baseline="middle">最长等一个 TTL</text>
+<text class="ts" x="24" y="184" dominant-baseline="middle">④ 客户端自己的缓存</text>
+<rect class="b4" x="190" y="170" width="240" height="26" rx="5"/>
+<text class="ts" x="442" y="184" dominant-baseline="middle">浏览器和系统各有一层，不一定守 TTL</text>
+<text class="ta" x="380" y="220" text-anchor="middle">第三和第四段不受你控制，这才是 DNS 切换慢的原因</text>
+<rect class="bg" x="40" y="234" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="251" text-anchor="middle" dominant-baseline="middle">所以要秒级切换，就不能只靠 DNS，要在它前面加一层</text>
+</svg>
+<figcaption>图 3：前两段你能优化，后两段只能等——而它们是大头</figcaption>
+</figure>
 
-更精细的流量调度通常交给 CDN 或 Anycast，DNS 只做粗粒度入口。
+**第四段最不讲道理。** 浏览器有自己的 DNS 缓存（Chrome 默认约 60 秒），Java 的默认 JVM 缓存更极端——老版本里 `networkaddress.cache.ttl` 默认是永久缓存，意味着**进程不重启就永远用旧 IP**。这是用 DNS 做故障转移时最常见的翻车点。
+
+所以 DNS 的定位应该是：
+
+| 用途 | 合适吗 |
+| --- | --- |
+| 跨地域调度（按地理位置返回不同 IP） | **合适**，本来就是分钟级的事 |
+| 灰度发布（按权重返回） | 勉强，粒度粗、生效慢 |
+| **秒级故障转移** | **不合适** |
+
+秒级切换要靠别的机制：**浮动 IP（同一个 IP 在两台机器间漂移）、BGP Anycast（撤销路由宣告）、或者客户端侧重试多个 IP**。
+
+**最后那一条其实最便宜**：DNS 返回多个 A 记录，客户端连不上第一个就立刻试第二个。这是 Happy Eyeballs 的思路，很多 HTTP 客户端库已经内置了——**它把故障转移从「等 DNS」变成了「连接失败后几百毫秒」**。
 
 ## 常见坑
 

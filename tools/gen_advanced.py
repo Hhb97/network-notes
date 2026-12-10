@@ -103,23 +103,108 @@ write(
    '封装增加约 50 字节开销，Underlay 需设置更大 MTU 或 jumbo frame。'),
   ('RDMA/RoCEv2 对网络有什么特殊要求？',
    '需要近乎无损的网络，通常依赖 PFC、ECN 与精细队列调度。')],
- example=('封装开销估算', '''```text
-内层以太网帧 1514 B
-+ VXLAN 头 8 B
-+ 外层 UDP 8 B
-+ 外层 IP 20 B
-+ 外层以太网 14 B
-= 1564 B（不含 FCS）
+ example=('封装开销估算', r'''
+VXLAN 在原始以太帧外面再套一层，开销是固定的 50 字节：
 
-Underlay MTU 至少 1600，推荐 9000（jumbo）
-```'''),
- advanced=('ECMP 与哈希极化', '''ECMP 按五元组哈希选择路径。若流量特征单一（例如大量相同 IP 对、不同端口被 NAT 抹平），可能全部落到同一条链路，形成哈希极化。
+```text
+外层以太头      14
+外层 IP 头      20
+外层 UDP 头      8
+VXLAN 头         8
+                --
+合计            50
+```
 
-对策：
+所以物理 MTU 1500 时，虚拟机里能用的 MTU 只剩 1450：
 
-- 使用更丰富的哈希字段（内层五元组、VNI）；
-- 启用弹性哈希（flowlet switching）拆分大象流；
-- 监控每条 Spine 链路利用率，而不只看聚合带宽。''')
+```text
+物理 MTU               1500
+减 VXLAN 封装           -50
+虚拟机 MTU             1450
+再减 IP 20 + TCP 20     -40
+应用可用 MSS           1410
+```
+
+**很多云环境的虚拟机默认 MTU 是 1450 而不是 1500，原因就在这里。**
+
+有效载荷比例随包大小变化很剧烈：
+
+| 内层包大小 | 加封装后 | 开销占比 |
+| --- | --- | --- |
+| 1450 字节（大包） | 1500 | **3.3%** |
+| 512 字节 | 562 | 8.9% |
+| **64 字节（小包）** | 114 | **44%** |
+
+**小包场景下封装开销接近一半**——这就是 overlay 网络在「大量小包」的负载（高频 RPC、游戏服务器、监控上报）上表现明显变差的原因。
+
+**两个解决方向：**
+
+```bash
+# 一、底层网络用巨帧，让内层能跑满 1500
+ip link set eth0 mtu 9000       # 物理网卡
+# 虚拟机里就可以用标准 1500，封装后 1550，底层撑得住
+
+# 二、确认网卡卸载开着，让硬件做封装解封装
+ethtool -k eth0 | grep -E 'tx-udp_tnl|rx-udp_tnl'
+# tx-udp_tnl-segmentation: on      ← 要是 off，CPU 开销高很多
+```
+
+**第二条经常被忽略。** 卸载没开的话，每个包的封装都由 CPU 做，10G 以上的流量会吃掉好几个核——**而症状只是「软中断 CPU 莫名其妙很高」，很难联想到 overlay 封装。**
+'''),
+ advanced=('ECMP 与哈希极化', r'''
+多路径的流量分布，可能因为哈希函数的选择而完全失衡：
+
+<figure class="fig">
+<svg viewBox="0 0 760 282" class="dg" role="img" aria-label="图 3：多级 ECMP 使用相同哈希函数导致流量集中">
+<text class="th" x="380" y="28" text-anchor="middle">两级都用同一个哈希，第二级就失效了</text>
+<rect class="b1" x="30" y="70" width="120" height="40" rx="8"/>
+<text class="ts" x="90" y="90" text-anchor="middle" dominant-baseline="middle">入口</text>
+<line class="l" x1="150" y1="84" x2="188" y2="70" marker-end="url(#arr)"/>
+<line class="l" x1="150" y1="96" x2="188" y2="124" marker-end="url(#arr)"/>
+<rect class="b2" x="190" y="50" width="130" height="38" rx="8"/>
+<text class="ts" x="255" y="69" text-anchor="middle" dominant-baseline="middle">一级 A</text>
+<rect class="b2" x="190" y="106" width="130" height="38" rx="8"/>
+<text class="ts" x="255" y="125" text-anchor="middle" dominant-baseline="middle">一级 B</text>
+<line class="l" x1="320" y1="69" x2="388" y2="69" marker-end="url(#arr)"/>
+<line class="l" x1="320" y1="125" x2="388" y2="125" marker-end="url(#arr)"/>
+<rect class="b4" x="390" y="50" width="130" height="38" rx="8"/>
+<text class="ts" x="455" y="69" text-anchor="middle" dominant-baseline="middle">二级 C 全满</text>
+<rect class="bg" x="390" y="106" width="130" height="38" rx="8"/>
+<text class="ts" x="455" y="125" text-anchor="middle" dominant-baseline="middle">二级 D 全空</text>
+<text class="ta" x="620" y="69" text-anchor="middle">同一批流再算一次</text>
+<text class="ts" x="620" y="93" text-anchor="middle">哈希结果和上一级一样</text>
+<text class="ts" x="620" y="125" text-anchor="middle">于是全挤到同一条</text>
+<text class="ta" x="380" y="186" text-anchor="middle">每一级单独看都是均匀的，叠在一起就极化了</text>
+<rect class="bg" x="40" y="200" width="680" height="76" rx="9"/>
+<text class="th" x="380" y="220" text-anchor="middle">两个解法</text>
+<text class="ts" x="380" y="244" text-anchor="middle">每一级用不同的哈希种子，让同一批流在下一级重新打散</text>
+<text class="ts" x="380" y="266" text-anchor="middle">或者扩大哈希输入，比如把隧道外层源端口也算进去</text>
+</svg>
+<figcaption>图 3：这是个纯粹的数学问题，排查时很容易误判成链路故障</figcaption>
+</figure>
+
+**ECMP 的第二个问题是大象流。** 哈希按流做，一条流无论多大都只走一条路径：
+
+```text
+10 条流，其中 1 条占了 80% 的流量
+ECMP 分到 4 条链路 → 那条大流独占一条并把它打满
+                     另外 3 条基本空闲
+整体带宽利用率约 30%，但已经有一条在丢包
+```
+
+症状是「总带宽没跑满，却在丢包」——**和哈希极化的症状很像，但原因完全不同**。区分办法是看流量分布：极化是所有流挤在一条，大象流是一条流占满一条。
+
+几种改进：
+
+| 做法 | 粒度 | 代价 |
+| --- | --- | --- |
+| 标准 ECMP | 按流 | 有大象流问题 |
+| 动态负载均衡 | 按流，但会重新分配 | 要交换机支持，可能乱序 |
+| **flowlet 交换** | **按流内的突发间隙** | **乱序风险很小** |
+| 逐包轮询 | 按包 | 乱序严重，TCP 性能反而下降 |
+
+**flowlet 是其中最巧妙的。** TCP 发送天然一阵一阵，两阵之间有间隙；如果间隙大于两条路径的延迟差，就可以在间隙处切换而不造成乱序。**它拿到了接近逐包的均衡度，又几乎没有乱序代价**——前提是路径间延迟差足够小，这在数据中心内部成立，在广域网上就不成立了。
+''')
 )
 
 write(
@@ -183,22 +268,101 @@ write(
    '新版内核已移除，且在 NAT 环境下会导致连接异常。'),
   ('百万连接需要检查哪些限制？',
    '进程 fd 限制、systemd LimitNOFILE、内核 file-max、端口范围与内存。')],
- example=('检查连接队列溢出', '''```bash
-netstat -s | grep -i "listen"
-# xxx times the listen queue of a socket overflowed
+ example=('检查连接队列溢出', r'''
+TCP 建连有两个队列，溢出的表现和排查方式不同：
 
-ss -lnt
-# Recv-Q / Send-Q 显示当前与最大 backlog
+```bash
+# 半连接队列（SYN 队列）溢出
+netstat -s | grep -i 'SYNs to LISTEN'
+#  48291 SYNs to LISTEN sockets dropped
+
+# 全连接队列（accept 队列）溢出
+netstat -s | grep -i 'listen queue'
+#  1823 times the listen queue of a socket overflowed
+
+# 看每个监听端口的队列水位
+ss -tln
 ```
 
-若 overflow 计数持续增长，先调大应用 backlog 与 somaxconn，而不是盲目扩容。'''),
- advanced=('参数作用的层次', '''网络参数分布在三个层次：
+```text
+State   Recv-Q  Send-Q  Local Address:Port
+LISTEN  129     128     0.0.0.0:8080
+        ↑ 当前积压  ↑ 队列上限
+```
 
-- **接口层**：MTU、队列长度、中断；
-- **协议层**：TCP 缓冲、拥塞控制、TIME_WAIT；
-- **应用层**：backlog、非阻塞 IO、线程池。
+**监听状态下这两列的含义和已建立连接时完全不同**：`Recv-Q` 是全连接队列里等待 accept 的连接数，`Send-Q` 是这个队列的上限。**`Recv-Q` 持续贴着 `Send-Q`，就是应用 accept 不过来。**
 
-同一个症状（连接超时）可能来自任一层。调参前先用指标定位层次，否则改了一堆参数也不会见效。''')
+两个队列对应两组参数：
+
+```bash
+# 半连接队列
+sysctl net.ipv4.tcp_max_syn_backlog
+
+# 全连接队列：取 somaxconn 和应用 listen() 第二个参数的较小值
+sysctl net.core.somaxconn
+# 应用侧：Nginx 的 backlog、Java 的 ServerSocket(port, backlog)
+```
+
+**「取较小值」这一点最容易踩。** 把 `somaxconn` 调到 65535，但应用 `listen()` 传的是 128，实际上限还是 128——**调了内核参数却没效果，多半就是这个原因**。
+
+溢出之后内核怎么处理，也是可配的：
+
+```bash
+sysctl net.ipv4.tcp_abort_on_overflow
+# 0（默认）：静默丢弃客户端的 ACK，客户端重传后可能恢复
+# 1：直接发 RST，客户端立刻收到「连接被重置」
+```
+
+**默认的 0 更友好但更难排查**：客户端看到的是「连接偶尔特别慢」（在等重传），而不是明确的错误。**排查时临时设成 1 能让问题立刻暴露**，确认之后再改回去。
+'''),
+ advanced=('参数作用的层次', r'''
+调优参数散落在不同层次，改之前要先知道它管的是哪一段：
+
+<figure class="fig">
+<svg viewBox="0 0 760 286" class="dg" role="img" aria-label="图 3：常见网络调优参数分别作用在哪一层">
+<text class="th" x="380" y="28" text-anchor="middle">参数管哪一段，决定了它能不能解决你的问题</text>
+<rect class="b1" x="30" y="56" width="150" height="40" rx="8"/>
+<text class="ts" x="105" y="76" text-anchor="middle" dominant-baseline="middle">网卡与驱动</text>
+<text class="ts" x="200" y="76" dominant-baseline="middle">环形缓冲大小、中断合并、各类卸载开关</text>
+<rect class="b2" x="30" y="104" width="150" height="40" rx="8"/>
+<text class="ts" x="105" y="124" text-anchor="middle" dominant-baseline="middle">协议栈</text>
+<text class="ts" x="200" y="124" dominant-baseline="middle">连接队列、缓冲区上限、拥塞控制算法</text>
+<rect class="b3" x="30" y="152" width="150" height="40" rx="8"/>
+<text class="ts" x="105" y="172" text-anchor="middle" dominant-baseline="middle">socket</text>
+<text class="ts" x="200" y="172" dominant-baseline="middle">单连接收发缓冲、保活、延迟确认开关</text>
+<rect class="b5" x="30" y="200" width="150" height="40" rx="8"/>
+<text class="ts" x="105" y="220" text-anchor="middle" dominant-baseline="middle">应用</text>
+<text class="ts" x="200" y="220" dominant-baseline="middle">连接池、并发度、超时与重试策略</text>
+<rect class="bg" x="40" y="252" width="680" height="30" rx="9"/>
+<text class="ts" x="380" y="267" text-anchor="middle" dominant-baseline="middle">瓶颈在哪一层就调哪一层，跨层乱调只会掩盖问题</text>
+</svg>
+<figcaption>图 3：绝大多数「调了参数没效果」，是因为调错了层</figcaption>
+</figure>
+
+**一个具体的例子说明「调错层」有多常见：**
+
+```text
+现象：吞吐上不去
+做法：把 net.core.rmem_max 调到 128 MB
+结果：毫无变化
+原因：瓶颈在应用只开了一个线程处理，和缓冲区无关
+```
+
+反过来也一样：**应用开了 200 个线程，但 `somaxconn` 是 128，连接在内核队列里就被丢了，加线程毫无帮助。**
+
+所以顺序应该是：**先定位瓶颈在哪一层，再调那一层。** 定位工具前面都讲过：
+
+| 怀疑哪一层 | 用什么确认 |
+| --- | --- |
+| 网卡 | `ethtool -S` 看 drop 和 error 计数 |
+| 协议栈 | `netstat -s` 看各类丢弃和重传计数 |
+| socket | `ss -tmi` 看单连接的缓冲和窗口 |
+| 应用 | 线程池水位、队列长度、GC 日志 |
+
+**还有一条通用原则：一次只改一个参数，改完测一次。** 一口气改十个然后发现变好了，你既不知道是哪个起的作用，也不知道另外九个埋下了什么隐患。
+
+**最后，默认值通常是对的。** 现代内核的网络参数默认值经过了大量调优，针对的是通用场景。**真正需要改的，是你的场景明显偏离通用假设的那几个**——长肥管道要调缓冲上限、高并发短连接要调队列和端口范围。**除此之外流传的那些「优化参数集」，大多在解决不存在的问题。**
+''')
 )
 
 print('advanced done')

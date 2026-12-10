@@ -18,7 +18,7 @@ HTTP/2 复用一条 TCP 连接，TCP 保证字节流有序：一个丢包会阻�
 另外 TCP 握手 + TLS 握手需要多个 RTT，QUIC 把两者合并，1-RTT 甚至 0-RTT 建连。
 
 <figure class="fig">
-<svg viewBox="0 0 760 250" class="dg" role="img" aria-label="图 2：建连往返次数对比，QUIC 把传输握手与 TLS 握手合并">
+<svg viewBox="0 0 760 250" class="dg" role="img" aria-label="图 1：建连往返次数对比，QUIC 把传输握手与 TLS 握手合并">
 <text class="th" x="380" y="34" text-anchor="middle">建连要几个 RTT</text>
 <text class="ts" x="40" y="69" dominant-baseline="middle">TCP + TLS 1.2</text>
 <rect class="b4" x="190" y="56" width="330" height="26" rx="7"/>
@@ -35,7 +35,7 @@ HTTP/2 复用一条 TCP 连接，TCP 保证字节流有序：一个丢包会阻�
 <rect class="bg" x="40" y="210" width="680" height="30" rx="9"/>
 <text class="ts" x="380" y="225" text-anchor="middle" dominant-baseline="middle">QUIC 把传输握手与 TLS 握手合并成一次往返</text>
 </svg>
-<figcaption>图 2：省下的 RTT 在高延迟链路上最明显，跨地域尤其值</figcaption>
+<figcaption>图 1：省下的 RTT 在高延迟链路上最明显，跨地域尤其值</figcaption>
 </figure>
 
 跨地域场景收益最明显：RTT 50 ms 时，TCP + TLS 1.2 光握手就要 150 ms，而 QUIC 只要 50 ms。对首屏加载这种"一次性"开销，省下的 100 ms 是实打实的。
@@ -44,7 +44,7 @@ HTTP/2 复用一条 TCP 连接，TCP 保证字节流有序：一个丢包会阻�
 > RTT 只有零点几毫秒时，省两个 RTT 等于省 1 ms，完全看不出来。QUIC 的价值随 RTT 线性放大，所以它是**面向公网和移动网络**的优化，不是通用加速。
 
 <figure class="fig">
-<svg viewBox="0 0 760 210" class="dg" role="img" aria-label="图 1：QUIC 把可靠流、加密与连接管理放在 UDP 之上">
+<svg viewBox="0 0 760 210" class="dg" role="img" aria-label="图 2：QUIC 把可靠流、加密与连接管理放在 UDP 之上">
 <text class="ts" x="380" y="24" text-anchor="middle">QUIC 是传输层重构，不是 HTTP 小改动</text>
 <rect class="b1" x="25" y="66" width="125" height="44" rx="9"/>
 <rect class="b2" x="175" y="66" width="125" height="44" rx="9"/>
@@ -68,7 +68,7 @@ HTTP/2 复用一条 TCP 连接，TCP 保证字节流有序：一个丢包会阻�
 <rect class="bg" x="20" y="178" width="720" height="24" rx="7"/>
 <text class="ts" x="380" y="190" text-anchor="middle" dominant-baseline="middle">连接 ID · 独立流控 · 单调包号 · 0-RTT 有风险</text>
 </svg>
-<figcaption>图 1：QUIC 把可靠流、加密与连接管理放在 UDP 之上</figcaption>
+<figcaption>图 2：QUIC 把可靠流、加密与连接管理放在 UDP 之上</figcaption>
 </figure>
 
 ## 二、核心机制
@@ -96,11 +96,36 @@ HTTP/2 复用一条 TCP 连接，TCP 保证字节流有序：一个丢包会阻�
 ## 例子：观察 HTTP/3
 
 ```bash
-curl --http3 -v https://example.com 2>&1 | grep -i "quic\|http/3"
-# 或浏览器 DevTools Network 列查看 Protocol: h3
+# 确认协商上了 HTTP/3
+curl -v --http3 https://example.com/ 2>&1 | grep -E 'ALPN|HTTP/3'
+
+# 看服务端有没有广告 HTTP/3
+curl -sI https://example.com/ | grep -i alt-svc
+# alt-svc: h3=":443"; ma=86400
 ```
 
-若看不到 h3，先确认服务端开启 QUIC、客户端支持，并确认 UDP 443 可达。
+**`Alt-Svc` 是 HTTP/3 的发现机制**：第一次仍然走 HTTP/2，服务端在响应头里说「我也支持 h3，端口 443，记住 24 小时」，浏览器下次才用 QUIC 连。所以**第一次访问永远不是 HTTP/3**。
+
+抓包看到的样子和 TCP 完全不同：
+
+```text
+IP A.51234 > B.443: UDP, length 1252      ← Initial 包，里面是 TLS ClientHello
+IP B.443 > A.51234: UDP, length 1252      ← 服务端的握手
+IP A.51234 > B.443: UDP, length 1200      ← 已经可以带数据了
+```
+
+**没有三次握手，因为传输层握手和 TLS 握手合并了。** 这就是 QUIC 比「TCP + TLS 1.3」少一个 RTT 的来源。
+
+那个 1252 字节也不是随便定的：
+
+```text
+IPv6 最小 MTU 1280
+减 IPv6 头 40 + UDP 头 8 = 1232
+QUIC 规范要求 Initial 包至少 1200 字节（防放大攻击）
+实现上常见 1200 到 1252
+```
+
+**「至少 1200」是为了防反射放大**：要求客户端的第一个包足够大，服务端的响应就不会比请求大太多，攻击者没法拿它当放大器。**这是把安全要求直接写进了包大小**，很少见但很有效。
 
 ## 深化：观测是新挑战
 
@@ -113,9 +138,47 @@ curl --http3 -v https://example.com 2>&1 | grep -i "quic\|http/3"
 
 ## 进阶：丢包恢复的差异
 
-TCP 用序号标识数据，重传包的序号与原始包相同，于是产生「重传歧义」：收到 ACK 时无法判断它确认的是原始包还是重传包，RTT 样本因此不可靠（TCP 的应对是 Karn 算法——直接丢弃重传报文的 RTT 样本）。
+QUIC 相对 TCP 最实在的改进，是队头阻塞的范围：
 
-QUIC 使用单调递增的 Packet Number，重传数据放在新包里，并保留原 Frame 的流偏移。这样接收端能准确区分原始传输与重传，RTT 估计更可靠。
+<figure class="fig">
+<svg viewBox="0 0 760 282" class="dg" role="img" aria-label="图 3：一个包丢失时 TCP 与 QUIC 受影响的流数量不同">
+<text class="th" x="380" y="28" text-anchor="middle">丢一个包，卡住几条流</text>
+<rect class="bg" x="30" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="195" y="74" text-anchor="middle">HTTP/2 跑在 TCP 上</text>
+<text class="ts" x="195" y="104" text-anchor="middle">多条流复用一个 TCP 字节流</text>
+<text class="ts" x="195" y="128" text-anchor="middle">丢一个包，TCP 要按序交付</text>
+<text class="ts" x="195" y="152" text-anchor="middle">所有流一起等那次重传</text>
+<text class="ta" x="195" y="180" text-anchor="middle">50 条流全卡一个 RTT</text>
+<rect class="bg" x="400" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="565" y="74" text-anchor="middle">HTTP/3 跑在 QUIC 上</text>
+<text class="ts" x="565" y="104" text-anchor="middle">每条流独立编号和确认</text>
+<text class="ts" x="565" y="128" text-anchor="middle">丢的包只属于某一条流</text>
+<text class="ts" x="565" y="152" text-anchor="middle">其余流照常交付</text>
+<text class="ta" x="565" y="180" text-anchor="middle">只有 1 条流卡住</text>
+<text class="ta" x="380" y="226" text-anchor="middle">丢包率越高，这个差别越明显，弱网下尤其</text>
+<rect class="bg" x="40" y="240" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="257" text-anchor="middle" dominant-baseline="middle">TCP 的「按序交付」是优点，但在多路复用下变成了负担</text>
+</svg>
+<figcaption>图 3：问题不在 TCP 做错了什么，在于它的保证比 HTTP/2 需要的更强</figcaption>
+</figure>
+
+**这是一个很典型的「抽象泄漏」**：HTTP/2 想要的是「多条独立的流」，而 TCP 提供的是「一条有序的字节流」。把前者架在后者上，TCP 的有序性就变成了跨流的强制同步。
+
+算一下影响有多大：
+
+```text
+丢包率 1%，一个页面 50 个资源
+HTTP/2：任何一个包丢了，全部 50 条流等一个 RTT
+        50 个资源平均分 100 个包，丢 1 个的概率很高
+HTTP/3：只有那一条流的那个资源晚到
+```
+
+弱网（丢包 2% 到 5%）下，实测首屏时间能差三四成。而在丢包接近 0 的内网里，两者几乎没区别——**这也是 HTTP/3 在公网 CDN 上收益明显、在机房内部收益很小的原因**。
+
+QUIC 还顺带解决了另外两件事：
+
+- **连接迁移。** 连接身份是 Connection ID 而不是五元组，手机从 WiFi 切蜂窝、IP 变了，连接不断。TCP 做不到这一点。
+- **拥塞控制在用户态。** 换算法不用等内核升级，服务端自己就能部署新算法。代价是 CPU 开销比内核态 TCP 高一截——**这是 QUIC 目前最主要的成本**。
 
 ## 常见坑
 

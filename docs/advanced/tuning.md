@@ -24,7 +24,7 @@ net.ipv4.tcp_max_syn_backlog = 8192
 - `tcp_max_syn_backlog`：半连接队列上限。
 
 <figure class="fig">
-<svg viewBox="0 0 760 240" class="dg" role="img" aria-label="图 2：半连接队列与全连接队列，各自由不同参数控制">
+<svg viewBox="0 0 760 240" class="dg" role="img" aria-label="图 1：半连接队列与全连接队列，各自由不同参数控制">
 <text class="th" x="380" y="34" text-anchor="middle">两个队列，两个参数</text>
 <rect class="b1" x="40" y="95" width="130" height="46" rx="9"/>
 <text class="ts" x="105" y="118" text-anchor="middle" dominant-baseline="middle">SYN 到达</text>
@@ -43,7 +43,7 @@ net.ipv4.tcp_max_syn_backlog = 8192
 <rect class="bg" x="40" y="200" width="680" height="32" rx="9"/>
 <text class="ts" x="380" y="216" text-anchor="middle" dominant-baseline="middle">两个队列任一满了都丢包，但 netstat -s 的计数不同</text>
 </svg>
-<figcaption>图 2：调 backlog 之前，先搞清楚满的是哪一个队列</figcaption>
+<figcaption>图 1：调 backlog 之前，先搞清楚满的是哪一个队列</figcaption>
 </figure>
 
 **两个队列对应两个参数，别搞混**：半连接队列装的是收到 SYN、还没完成握手的连接，由 `tcp_max_syn_backlog` 限制；全连接队列装的是握手已完成、等应用 `accept()` 的连接，上限是 `min(应用传的 backlog, somaxconn)`。
@@ -58,7 +58,7 @@ netstat -s | grep -iE "SYNs to LISTEN|overflow"
 ```
 
 <figure class="fig">
-<svg viewBox="0 0 760 210" class="dg" role="img" aria-label="图 1：高并发的五个内核边界，缺一项都可能成为瓶颈">
+<svg viewBox="0 0 760 210" class="dg" role="img" aria-label="图 2：高并发的五个内核边界，缺一项都可能成为瓶颈">
 <text class="ts" x="380" y="24" text-anchor="middle">调参前先确认指标，改完要能回滚</text>
 <rect class="b1" x="25" y="66" width="125" height="44" rx="9"/>
 <rect class="b2" x="175" y="66" width="125" height="44" rx="9"/>
@@ -82,7 +82,7 @@ netstat -s | grep -iE "SYNs to LISTEN|overflow"
 <rect class="bg" x="20" y="178" width="720" height="24" rx="7"/>
 <text class="ts" x="380" y="190" text-anchor="middle" dominant-baseline="middle">队列 · 端口 · fd · 缓冲 · 版本差异</text>
 </svg>
-<figcaption>图 1：高并发的五个内核边界，缺一项都可能成为瓶颈</figcaption>
+<figcaption>图 2：高并发的五个内核边界，缺一项都可能成为瓶颈</figcaption>
 </figure>
 
 ## 二、缓冲区
@@ -117,15 +117,51 @@ cat /proc/sys/fs/file-max
 
 ## 例子：检查连接队列溢出
 
-```bash
-netstat -s | grep -i "listen"
-# xxx times the listen queue of a socket overflowed
+TCP 建连有两个队列，溢出的表现和排查方式不同：
 
-ss -lnt
-# Recv-Q / Send-Q 显示当前与最大 backlog
+```bash
+# 半连接队列（SYN 队列）溢出
+netstat -s | grep -i 'SYNs to LISTEN'
+#  48291 SYNs to LISTEN sockets dropped
+
+# 全连接队列（accept 队列）溢出
+netstat -s | grep -i 'listen queue'
+#  1823 times the listen queue of a socket overflowed
+
+# 看每个监听端口的队列水位
+ss -tln
 ```
 
-若 overflow 计数持续增长，先调大应用 backlog 与 somaxconn，而不是盲目扩容。
+```text
+State   Recv-Q  Send-Q  Local Address:Port
+LISTEN  129     128     0.0.0.0:8080
+        ↑ 当前积压  ↑ 队列上限
+```
+
+**监听状态下这两列的含义和已建立连接时完全不同**：`Recv-Q` 是全连接队列里等待 accept 的连接数，`Send-Q` 是这个队列的上限。**`Recv-Q` 持续贴着 `Send-Q`，就是应用 accept 不过来。**
+
+两个队列对应两组参数：
+
+```bash
+# 半连接队列
+sysctl net.ipv4.tcp_max_syn_backlog
+
+# 全连接队列：取 somaxconn 和应用 listen() 第二个参数的较小值
+sysctl net.core.somaxconn
+# 应用侧：Nginx 的 backlog、Java 的 ServerSocket(port, backlog)
+```
+
+**「取较小值」这一点最容易踩。** 把 `somaxconn` 调到 65535，但应用 `listen()` 传的是 128，实际上限还是 128——**调了内核参数却没效果，多半就是这个原因**。
+
+溢出之后内核怎么处理，也是可配的：
+
+```bash
+sysctl net.ipv4.tcp_abort_on_overflow
+# 0（默认）：静默丢弃客户端的 ACK，客户端重传后可能恢复
+# 1：直接发 RST，客户端立刻收到「连接被重置」
+```
+
+**默认的 0 更友好但更难排查**：客户端看到的是「连接偶尔特别慢」（在等重传），而不是明确的错误。**排查时临时设成 1 能让问题立刻暴露**，确认之后再改回去。
 
 ## 深化：用指标驱动调参
 
@@ -138,13 +174,52 @@ ss -lnt
 
 ## 进阶：参数作用的层次
 
-网络参数分布在三个层次：
+调优参数散落在不同层次，改之前要先知道它管的是哪一段：
 
-- **接口层**：MTU、队列长度、中断；
-- **协议层**：TCP 缓冲、拥塞控制、TIME_WAIT；
-- **应用层**：backlog、非阻塞 IO、线程池。
+<figure class="fig">
+<svg viewBox="0 0 760 286" class="dg" role="img" aria-label="图 3：常见网络调优参数分别作用在哪一层">
+<text class="th" x="380" y="28" text-anchor="middle">参数管哪一段，决定了它能不能解决你的问题</text>
+<rect class="b1" x="30" y="56" width="150" height="40" rx="8"/>
+<text class="ts" x="105" y="76" text-anchor="middle" dominant-baseline="middle">网卡与驱动</text>
+<text class="ts" x="200" y="76" dominant-baseline="middle">环形缓冲大小、中断合并、各类卸载开关</text>
+<rect class="b2" x="30" y="104" width="150" height="40" rx="8"/>
+<text class="ts" x="105" y="124" text-anchor="middle" dominant-baseline="middle">协议栈</text>
+<text class="ts" x="200" y="124" dominant-baseline="middle">连接队列、缓冲区上限、拥塞控制算法</text>
+<rect class="b3" x="30" y="152" width="150" height="40" rx="8"/>
+<text class="ts" x="105" y="172" text-anchor="middle" dominant-baseline="middle">socket</text>
+<text class="ts" x="200" y="172" dominant-baseline="middle">单连接收发缓冲、保活、延迟确认开关</text>
+<rect class="b5" x="30" y="200" width="150" height="40" rx="8"/>
+<text class="ts" x="105" y="220" text-anchor="middle" dominant-baseline="middle">应用</text>
+<text class="ts" x="200" y="220" dominant-baseline="middle">连接池、并发度、超时与重试策略</text>
+<rect class="bg" x="40" y="252" width="680" height="30" rx="9"/>
+<text class="ts" x="380" y="267" text-anchor="middle" dominant-baseline="middle">瓶颈在哪一层就调哪一层，跨层乱调只会掩盖问题</text>
+</svg>
+<figcaption>图 3：绝大多数「调了参数没效果」，是因为调错了层</figcaption>
+</figure>
 
-同一个症状（连接超时）可能来自任一层。调参前先用指标定位层次，否则改了一堆参数也不会见效。
+**一个具体的例子说明「调错层」有多常见：**
+
+```text
+现象：吞吐上不去
+做法：把 net.core.rmem_max 调到 128 MB
+结果：毫无变化
+原因：瓶颈在应用只开了一个线程处理，和缓冲区无关
+```
+
+反过来也一样：**应用开了 200 个线程，但 `somaxconn` 是 128，连接在内核队列里就被丢了，加线程毫无帮助。**
+
+所以顺序应该是：**先定位瓶颈在哪一层，再调那一层。** 定位工具前面都讲过：
+
+| 怀疑哪一层 | 用什么确认 |
+| --- | --- |
+| 网卡 | `ethtool -S` 看 drop 和 error 计数 |
+| 协议栈 | `netstat -s` 看各类丢弃和重传计数 |
+| socket | `ss -tmi` 看单连接的缓冲和窗口 |
+| 应用 | 线程池水位、队列长度、GC 日志 |
+
+**还有一条通用原则：一次只改一个参数，改完测一次。** 一口气改十个然后发现变好了，你既不知道是哪个起的作用，也不知道另外九个埋下了什么隐患。
+
+**最后，默认值通常是对的。** 现代内核的网络参数默认值经过了大量调优，针对的是通用场景。**真正需要改的，是你的场景明显偏离通用假设的那几个**——长肥管道要调缓冲上限、高并发短连接要调队列和端口范围。**除此之外流传的那些「优化参数集」，大多在解决不存在的问题。**
 
 ## 常见坑
 

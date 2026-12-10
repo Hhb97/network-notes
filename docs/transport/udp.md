@@ -105,12 +105,36 @@ QUIC 正是在用户态实现了这一整套机制。
 
 ## 例子：DNS 查询的 UDP 包
 
+一次 DNS 查询在线上的完整样子：
+
 ```text
-UDP src port 53124, dst port 53, len 37, checksum 0xabcd
-DNS ID 0x1234, flags 0x0100 (标准查询), QNAME example.com, QTYPE A
+以太网 14 + IP 20 + UDP 8 = 42 字节头部
+DNS 查询报文 example.com A 记录 ≈ 29 字节
+整包 71 字节
 ```
 
-服务器用 53 端口回响应；若响应超过 512 字节且客户端不支持 EDNS0，会改用 TCP。
+对比同样的查询走 TCP：
+
+```text
+三次握手           3 个包，约 180 字节
+查询 + 响应         2 个包
+四次挥手           4 个包
+共 9 个包，而 UDP 只要 2 个
+```
+
+**UDP 省掉的不是那 12 字节头部差，是七个包的往返。** RTT 20 ms 的链路上，UDP 查询 20 ms 完成，TCP 要 60 ms。
+
+但 UDP 的代价也很具体：
+
+| 问题 | UDP 的表现 | 怎么补 |
+| --- | --- | --- |
+| 丢包 | 查询直接失败 | 应用层自己重试，通常超时 5 秒 |
+| 响应超过 512 字节 | 被截断，置 TC 标志 | 客户端改用 TCP 重查一次 |
+| 伪造响应 | 只要抢在真响应前到就能骗过 | 随机源端口 + 随机大小写，或上 DNSSEC |
+
+**第二行是 DNS 最经典的设计约束。** 512 字节这个限制来自早期对 IP 分片的保守假设，而一条带几个 A 记录加 DNSSEC 签名的响应很容易超过它。EDNS0 把上限提到 4096，但这又带来新问题——**大 UDP 包要分片，而分片在很多网络里会被丢**。
+
+于是实践中的现象是：**DNS 响应接近 1232 字节时最容易出莫名其妙的解析失败**。这也是近年推荐把 EDNS0 缓冲区设成 1232（1280 IPv6 最小 MTU 减去头部）的原因——**宁可多走一次 TCP，也不要碰分片**。
 
 ## 深化：什么时候别用 UDP
 
@@ -123,11 +147,41 @@ DNS ID 0x1234, flags 0x0100 (标准查询), QNAME example.com, QTYPE A
 
 ## 进阶：UDP 负载均衡与 NAT
 
-UDP 没有连接状态，但 NAT 与负载均衡仍会维护「五元组 → 外部映射」的会话表：
+UDP 没有连接，这让中间设备很为难：
 
-- 超时通常短于 TCP，长连接要定期发保活包；
-- 负载均衡按五元组哈希选择后端，客户端端口变化会导致路由到不同实例；
-- QUIC 用 Connection ID 而非五元组标识连接，正是为了解决网络切换与 NAT 重绑定问题。
+<figure class="fig">
+<svg viewBox="0 0 760 272" class="dg" role="img" aria-label="图 3：NAT 对 TCP 与 UDP 映射老化处理的差别">
+<text class="th" x="380" y="28" text-anchor="middle">NAT 怎么知道一条映射还要不要留</text>
+<rect class="bg" x="30" y="52" width="330" height="140" rx="10"/>
+<text class="th" x="195" y="74" text-anchor="middle">TCP</text>
+<text class="ts" x="195" y="104" text-anchor="middle">看得见握手和挥手</text>
+<text class="ts" x="195" y="128" text-anchor="middle">FIN 或 RST 之后就能删映射</text>
+<text class="ts" x="195" y="152" text-anchor="middle">空闲超时可以设得很长</text>
+<text class="ta" x="195" y="178" text-anchor="middle">有明确的生命周期</text>
+<rect class="bg" x="400" y="52" width="330" height="140" rx="10"/>
+<text class="th" x="565" y="74" text-anchor="middle">UDP</text>
+<text class="ts" x="565" y="104" text-anchor="middle">没有任何连接状态可看</text>
+<text class="ts" x="565" y="128" text-anchor="middle">只能靠「多久没包了」来判断</text>
+<text class="ts" x="565" y="152" text-anchor="middle">典型超时只有 30 到 120 秒</text>
+<text class="ta" x="565" y="178" text-anchor="middle">只能猜</text>
+<text class="ta" x="380" y="216" text-anchor="middle">所以 UDP 应用必须自己发保活包，否则映射会被悄悄回收</text>
+<rect class="bg" x="40" y="230" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="247" text-anchor="middle" dominant-baseline="middle">这就是 VPN、游戏、VoIP 都要每二三十秒发一个心跳的原因</text>
+</svg>
+<figcaption>图 3：映射被回收之后，对端发来的包会被 NAT 直接丢掉</figcaption>
+</figure>
+
+**「映射被回收」的症状很有迷惑性**：客户端发包能收到响应，但服务端主动推送就收不到。因为客户端发包会重建映射，而服务端的包在映射不存在时直接被丢——**看起来像「单向不通」**。
+
+负载均衡那边的麻烦类似。四层负载均衡要把同一条「连接」的包发到同一个后端：
+
+```text
+TCP  按五元组哈希，连接结束有明确信号，表项好管理
+UDP  同样按五元组哈希，但不知道什么时候该清表项
+     而且客户端 NAT 后的源端口可能变，哈希结果就变了
+```
+
+**QUIC 正是为了解决最后这一条，引入了连接 ID**：连接的身份不再是五元组，而是载荷里的一个 ID。这样即使客户端从 WiFi 切到蜂窝、IP 和端口全变了，连接仍然能被识别和保持——**这是 QUIC 相对 TCP 最实在的一个改进**，而它恰恰是建立在「UDP 没有连接」这个空白上的。
 
 ## 常见坑
 

@@ -112,16 +112,49 @@ Wireshark 的 `tcp.analysis.*` 系列能快速标出重传、乱序与零窗口�
 
 ## 例子：判断连接为何失败
 
-```text
-1. 客户端发 SYN → 是否有 SYN-ACK？
-   没有：防火墙/路由/主机问题
-2. 有 SYN-ACK → 客户端是否回 ACK？
-   没有：客户端应用或内核问题
-3. 服务端是否回 RST？
-   是：端口未监听或应用拒绝
-4. TLS 阶段是否完成 ClientHello/ServerHello？
-   否：证书、SNI、协议版本问题
+连接失败有三种包特征，抓一次就能分清：
+
+```bash
+sudo tcpdump -ni any host 10.0.0.5 and port 8080 -c 20
 ```
+
+**情况一：收到 RST**
+
+```text
+10:00:01 IP A.51234 > B.8080: Flags [S], seq 100
+10:00:01 IP B.8080 > A.51234: Flags [R.], seq 0, ack 101
+```
+
+对端明确拒绝：**端口没人监听**，或者有防火墙规则是 `REJECT`。失败很快，毫秒级。
+
+**情况二：SYN 发出去没有任何回应**
+
+```text
+10:00:01 IP A.51234 > B.8080: Flags [S], seq 100
+10:00:02 IP A.51234 > B.8080: Flags [S], seq 100      ← 重传
+10:00:04 IP A.51234 > B.8080: Flags [S], seq 100      ← 再重传
+```
+
+包被**静默丢弃**：防火墙 `DROP`、路由不通、或者对端半连接队列满了。失败很慢，要等几次重传超时（默认约 130 秒）。
+
+**情况三：收到 ICMP 不可达**
+
+```text
+10:00:01 IP A.51234 > B.8080: Flags [S], seq 100
+10:00:01 IP R > A: ICMP host 10.0.0.5 unreachable - admin prohibited
+```
+
+路径上某台设备明确告知不通，通常是路由器的 ACL。
+
+三者对照：
+
+| 现象 | 原因 | 失败速度 |
+| --- | --- | --- |
+| RST | 端口没监听，或 REJECT | 立即 |
+| 无响应，SYN 重传 | DROP，或路由不通 | 很慢，上百秒 |
+| ICMP 不可达 | 路径上被 ACL 挡 | 立即 |
+
+**「失败得快还是慢」本身就是一条线索**：秒级失败说明有人明确拒绝，长时间超时说明包掉进了黑洞——**后者更难查，因为没有任何一方留下记录**。
 
 ## 深化：保留上下文
 
@@ -134,9 +167,57 @@ Wireshark 的 `tcp.analysis.*` 系列能快速标出重传、乱序与零窗口�
 
 ## 进阶：旁路抓包与时间戳
 
-在高速链路直连抓包会丢包，影响判断。可以用交换机端口镜像（SPAN）或网络分路器（TAP）旁路抓包。
+抓包的位置和时间戳精度，决定了能测出什么：
 
-另外，确保抓包主机时间同步（NTP/PTP），否则跨设备关联日志会出现时间错位。分析双向流时，以包内序号和 ACK 为主，不要只依赖时间戳。
+<figure class="fig">
+<svg viewBox="0 0 760 276" class="dg" role="img" aria-label="图 3：在不同位置抓包所能观察到的延迟段不同">
+<text class="th" x="380" y="28" text-anchor="middle">在哪里抓，决定了能看见哪一段</text>
+<rect class="b1" x="30" y="66" width="140" height="40" rx="8"/>
+<text class="ts" x="100" y="86" text-anchor="middle" dominant-baseline="middle">应用</text>
+<rect class="b2" x="190" y="66" width="140" height="40" rx="8"/>
+<text class="ts" x="260" y="86" text-anchor="middle" dominant-baseline="middle">内核协议栈</text>
+<rect class="b3" x="350" y="66" width="140" height="40" rx="8"/>
+<text class="ts" x="420" y="86" text-anchor="middle" dominant-baseline="middle">网卡</text>
+<rect class="b5" x="510" y="66" width="220" height="40" rx="8"/>
+<text class="ts" x="620" y="86" text-anchor="middle" dominant-baseline="middle">交换机镜像口</text>
+<line class="ld" x1="260" y1="106" x2="260" y2="132"/>
+<text class="ts" x="260" y="148" text-anchor="middle">tcpdump 在这里</text>
+<line class="ld" x1="620" y1="106" x2="620" y2="132"/>
+<text class="ts" x="620" y="148" text-anchor="middle">旁路抓包在这里</text>
+<text class="ta" x="380" y="186" text-anchor="middle">tcpdump 看不到网卡排队和驱动里的延迟，旁路看不到应用处理</text>
+<rect class="bg" x="40" y="200" width="680" height="62" rx="9"/>
+<text class="ts" x="380" y="218" text-anchor="middle" dominant-baseline="middle">tcpdump 的时间戳是内核打的，受软中断调度影响，精度到微秒</text>
+<text class="ts" x="380" y="238" text-anchor="middle" dominant-baseline="middle">网卡硬件时间戳精度到纳秒，但要网卡和驱动都支持</text>
+<text class="ts" x="380" y="258" text-anchor="middle" dominant-baseline="middle">两边抓的包对不上时，先怀疑时钟不同步而不是丢包</text>
+</svg>
+<figcaption>图 3：抓包点选错，测出来的延迟里会混进你不关心的那一段</figcaption>
+</figure>
+
+**「两边抓的包对不上」这件事值得单独说。** 在客户端和服务端各抓一次，想算单向延迟，但两台机器的时钟差了几毫秒——算出来的单向延迟可能是负数。
+
+```bash
+# 先确认时钟同步状态
+chronyc tracking      # 看 System time 的偏差
+# 或
+timedatectl status
+```
+
+**没有 PTP 级别的时钟同步，就不要试图算单向延迟**，只算 RTT（同一台机器上的两个时间戳相减，不受时钟偏差影响）。
+
+抓包本身的几个实用技巧：
+
+```bash
+# 1 只抓包头，省磁盘也省 CPU（默认会抓整包）
+tcpdump -ni eth0 -s 128 -w out.pcap
+
+# 2 环形文件，长时间抓不撑爆磁盘
+tcpdump -ni eth0 -C 100 -W 10 -w out.pcap      # 10 个 100 MB 文件轮转
+
+# 3 复杂过滤尽量写在 BPF 里，别抓下来再过滤
+tcpdump -ni eth0 'tcp[tcpflags] & (tcp-syn|tcp-rst) != 0'
+```
+
+**第三条在高流量机器上是必须的。** BPF 过滤在内核里做，不匹配的包根本不会拷到用户态；抓下来再用 Wireshark 过滤，等于让机器多承担几个 Gbps 的拷贝——**而这本身就可能让你要查的那个性能问题变得更严重**。
 
 ## 常见坑
 

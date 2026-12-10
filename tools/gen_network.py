@@ -158,20 +158,77 @@ write(
    '每经过一跳减一，到 0 时丢弃并回 ICMP 超时，防止路由环路中的包无限转发。'),
   ('RFC 1918 私有地址段有哪些？',
    '10.0.0.0/8、172.16.0.0/12、192.168.0.0/16；公网不可路由，需 NAT。')],
- example=('快速手算', '''```text
-IP: 192.168.10.130/26
+ example=('快速手算', r'''
+把 `192.168.10.0/24` 划成四个子网：
 
-/26 → 掩码最后一段 192 = 11000000
-130 = 10000010
-网络号 = 130 & 192 = 10000000 = 128 → 192.168.10.128/26
-广播   = 128 | 63  = 191
-可用主机范围 = .129 ~ .190（共 62 个）
-```'''),
- advanced=('路由聚合的条件', '''只有当多个网段**连续**且对齐到边界时，才能聚合成一条路由。
+```text
+/24 借两位 → /26，每个子网 64 个地址、62 个可用
 
-例如 `192.168.0.0/24` 到 `192.168.3.0/24` 连续且对齐，可聚合为 `192.168.0.0/22`；若中间夹了别的网段，聚合就会把不属于自己的流量也吸过来。
+192.168.10.0/26     可用 .1   ~ .62    广播 .63
+192.168.10.64/26    可用 .65  ~ .126   广播 .127
+192.168.10.128/26   可用 .129 ~ .190   广播 .191
+192.168.10.192/26   可用 .193 ~ .254   广播 .255
+```
 
-地址规划阶段就该考虑聚合边界，否则后期路由表膨胀很难修复。''')
+**两个手算技巧：**
+
+```text
+块大小 = 256 - 掩码最后一个非零段
+  /26 → 掩码 255.255.255.192 → 块大小 = 256 - 192 = 64
+  /28 → 掩码 255.255.255.240 → 块大小 = 256 - 240 = 16
+
+子网地址一定是块大小的整数倍
+  /26 的合法网络号只能是 .0 .64 .128 .192
+  写成 192.168.10.100/26 是错的，它属于 .64 那个子网
+```
+
+**变长子网划分（VLSM）按需求从大到小排：**
+
+```text
+需求：A 部门 100 台、B 部门 50 台、C 部门 20 台、三条点对点链路
+
+A 需要 100 → /25（126 可用）→ 192.168.10.0/25
+B 需要  50 → /26（ 62 可用）→ 192.168.10.128/26
+C 需要  20 → /27（ 30 可用）→ 192.168.10.192/27
+链路各 2 台 → /30（  2 可用）→ .224/30、.228/30、.232/30
+```
+
+**必须从大到小分配**，否则会出现「剩下的空间够但边界对不齐」。比如先分了一个 /27 在 .0，那 /25 就只能从 .128 开始，而 .128 之后只剩 128 个地址——刚好够，但一点余量都没有了。
+'''),
+ advanced=('路由聚合的条件', r'''
+四条路由能不能合成一条，有两个硬条件，缺一不可：
+
+<figure class="fig">
+<svg viewBox="0 0 760 276" class="dg" role="img" aria-label="图 3：路由聚合要求地址块连续且起始边界对齐">
+<text class="th" x="380" y="28" text-anchor="middle">聚合要同时满足两条，差一条都不行</text>
+<rect class="b2" x="30" y="56" width="330" height="128" rx="10"/>
+<text class="th" x="195" y="78" text-anchor="middle">可以聚合</text>
+<text class="ts" x="195" y="106" text-anchor="middle">10.1.0.0/24 到 10.1.3.0/24</text>
+<text class="ts" x="195" y="130" text-anchor="middle">四块连续，起点 10.1.0.0 是 4 的倍数</text>
+<text class="ta" x="195" y="160" text-anchor="middle">合成 10.1.0.0/22</text>
+<rect class="b4" x="400" y="56" width="330" height="128" rx="10"/>
+<text class="th" x="565" y="78" text-anchor="middle">不能聚合</text>
+<text class="ts" x="565" y="106" text-anchor="middle">10.1.1.0/24 到 10.1.4.0/24</text>
+<text class="ts" x="565" y="130" text-anchor="middle">虽然连续，但起点 10.1.1.0 不对齐</text>
+<text class="ta" x="565" y="160" text-anchor="middle">合成会多包含别人的地址</text>
+<text class="ta" x="380" y="206" text-anchor="middle">对齐的意思是：起始地址必须是块大小的整数倍</text>
+<rect class="bg" x="40" y="220" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="238" text-anchor="middle" dominant-baseline="middle">所以地址规划要在部署之前做，事后很难补救</text>
+<text class="ts" x="380" y="258" text-anchor="middle" dominant-baseline="middle">随手分出去的网段，几年后就聚合不起来了</text>
+</svg>
+<figcaption>图 3：右边那种强行聚合，会把别人的地址也宣告成自己的</figcaption>
+</figure>
+
+**聚合的价值是路由表规模。** 一台核心路由器如果每个 /24 都单独一条，几千个网段就是几千条路由；聚合成 /22 之后只剩几百条。这直接影响：
+
+- **查找速度**：表项少，最长前缀匹配快。
+- **收敛时间**：拓扑变化时要重算的条目少。
+- **内存**：路由器的转发表（FIB）通常在昂贵的 TCAM 里，容量有限。
+
+**互联网骨干上这件事更要命。** 全球 BGP 路由表已经超过 90 万条，每条都要进 TCAM。设备的 TCAM 容量一旦不够，要么丢路由要么崩溃——**几年前就因为路由表突破 51.2 万条，让一批老设备集体出过事**。
+
+所以 RIR 分配地址时会尽量给连续块，而运营商也被鼓励聚合后再宣告。**这是一个「每个人多做一点，所有人都受益」的典型例子**——而它的前提恰恰是上图那两个几何条件。
+''')
 )
 
 write(
@@ -238,25 +295,102 @@ write(
    '可能是回程路由或防火墙问题；TCP 需要双向可达，非对称路由常被拦截。'),
   ('管理距离与度量值的区别是什么？',
    '管理距离比较不同路由来源的可信度；度量值用于同一路由协议内选择更优路径。')],
- example=('查看实际选路', '''```bash
-ip route get 8.8.8.8
-# 8.8.8.8 via 192.168.1.1 dev eth0 src 192.168.1.23 uid 1000
-
-ip route get 10.0.0.5
-# 10.0.0.5 dev tun0 src 10.8.0.2
-```
-
-第一条走默认网关，第二条走 VPN 接口。出现「访问某服务时快时慢」，先看两端选路是否一致。'''),
- advanced=('策略路由与多出口', '''传统路由只按目的地址选路；多出口环境常需要按源地址、协议或端口选路，这就是策略路由（policy routing）。
-
-Linux 通过多个路由表加 `ip rule` 实现：
+ example=('查看实际选路', r'''
+路由表里有多条能匹配时，用哪一条？
 
 ```bash
-ip rule add from 10.0.0.0/8 table 100
-ip route add default via 203.0.113.1 table 100
+ip route get 10.1.2.5
+# 10.1.2.5 via 192.168.1.1 dev eth0 src 192.168.1.100
 ```
 
-注意连接跟踪与 NAT 状态：同一条 TCP 连接的往返必须走同一出口，否则状态防火墙会丢包。''')
+这条命令比 `ip route show` 有用得多——**它直接给出内核的最终决策**，不用自己推理。
+
+假设表里有这几条：
+
+```text
+10.0.0.0/8     via 10.254.0.1   metric 100
+10.1.0.0/16    via 10.254.0.2   metric 200
+10.1.2.0/24    via 10.254.0.3   metric 300
+0.0.0.0/0      via 192.168.1.1  metric 1
+```
+
+查 `10.1.2.5` 时：
+
+```text
+四条都能匹配（默认路由匹配一切）
+按前缀长度排：/24 > /16 > /8 > /0
+选 10.1.2.0/24 → 下一跳 10.254.0.3
+```
+
+**metric 完全没参与比较。** 这是最常见的误解：
+
+| 规则 | 什么时候用 |
+| --- | --- |
+| **最长前缀匹配** | 永远第一优先，前缀越长越具体 |
+| 管理距离 | 前缀**一样长**时，比较来源协议的可信度 |
+| metric | 前缀和管理距离**都一样**时，才比这个 |
+
+所以「我加了一条 metric 很小的路由，怎么不生效」——**多半是因为有一条前缀更长的路由在前面挡着**，而 metric 根本没轮到被比较。
+
+验证的办法就是上面那条 `ip route get`，它会直接告诉你选了哪一条。**不要靠读路由表去推理**，表一长就容易看漏。
+'''),
+ advanced=('策略路由与多出口', r'''
+双出口场景下，普通路由表解决不了一个基本问题：
+
+<figure class="fig">
+<svg viewBox="0 0 760 282" class="dg" role="img" aria-label="图 3：多出口场景下回包走错出口导致连接失败">
+<text class="th" x="380" y="28" text-anchor="middle">两个出口，回包走错一个就断了</text>
+<rect class="b1" x="30" y="62" width="150" height="40" rx="8"/>
+<text class="ts" x="105" y="82" text-anchor="middle" dominant-baseline="middle">客户端</text>
+<line class="l" x1="180" y1="82" x2="208" y2="82" marker-end="url(#arr)"/>
+<rect class="b2" x="210" y="62" width="170" height="40" rx="8"/>
+<text class="ts" x="295" y="82" text-anchor="middle" dominant-baseline="middle">从出口 A 的 IP 进来</text>
+<line class="l" x1="380" y1="82" x2="408" y2="82" marker-end="url(#arr)"/>
+<rect class="b1" x="410" y="62" width="150" height="40" rx="8"/>
+<text class="ts" x="485" y="82" text-anchor="middle" dominant-baseline="middle">服务器</text>
+<line class="la" x1="485" y1="102" x2="485" y2="130" marker-end="url(#arr-a)"/>
+<rect class="b4" x="330" y="134" width="310" height="40" rx="8"/>
+<text class="ts" x="485" y="154" text-anchor="middle" dominant-baseline="middle">回包按默认路由从出口 B 出去</text>
+<text class="ta" x="380" y="202" text-anchor="middle">源地址是 A 的 IP，却从 B 出去，对端或防火墙直接丢弃</text>
+<rect class="bg" x="40" y="216" width="680" height="56" rx="9"/>
+<text class="ts" x="380" y="234" text-anchor="middle" dominant-baseline="middle">解法是策略路由：按源地址选路由表，而不是只看目的地址</text>
+<text class="ts" x="380" y="256" text-anchor="middle" dominant-baseline="middle">给每个出口建一张表，再用规则把对应源地址指过去</text>
+</svg>
+<figcaption>图 3：普通路由只看目的地址，所以它天生解决不了这个问题</figcaption>
+</figure>
+
+配置起来三步：
+
+```bash
+# 1 给每个出口建一张独立路由表
+echo "100 isp_a" >> /etc/iproute2/rt_tables
+echo "200 isp_b" >> /etc/iproute2/rt_tables
+
+# 2 每张表里只放对应出口的默认路由
+ip route add default via 1.1.1.1 dev eth0 table isp_a
+ip route add default via 2.2.2.1 dev eth1 table isp_b
+
+# 3 按源地址决定查哪张表
+ip rule add from 1.1.1.100 table isp_a
+ip rule add from 2.2.2.100 table isp_b
+```
+
+**第三步才是策略路由的核心**：它让「查哪张表」这件事可以依赖目的地址以外的条件——源地址、入接口、防火墙打的标记，都可以。
+
+几个常见用途：
+
+- **双 ISP**：上面这个场景，保证从哪个 IP 进来就从哪个出去。
+- **分流**：国内流量走线路 A，国外走线路 B。用防火墙标记配合，可以按域名、按端口、按协议分。
+- **容器与虚拟网络**：每个网络命名空间一张表，天然隔离。
+
+**调试时的第一条命令仍然是 `ip route get`，但要带上源地址**：
+
+```bash
+ip route get 8.8.8.8 from 2.2.2.100
+```
+
+不带源地址的话，内核会用默认表算，结果和实际不一样——**这是策略路由排查时最容易被骗的地方**。
+''')
 )
 
 write(
@@ -316,25 +450,93 @@ write(
    '防火墙可能限速或丢弃 ICMP；真实服务还要看端口与应用层。'),
   ('标准网络排查顺序是什么？',
    '本机地址 → 路由 → ARP → ping 网关 → ping 目标 → 测端口 → 测应用协议。')],
- example=('一次排查记录', '''```bash
-ip addr show eth0        # 192.168.1.23/24
-ip route get 10.0.0.5    # via 192.168.1.1
-arp -a | grep 192.168.1.1  # 有 MAC
-ping -c 3 192.168.1.1    # 通
-ping -c 3 10.0.0.5       # 不通
-nc -vz 10.0.0.5 8080     # 超时
+ example=('一次排查记录', r'''
+现象：从 A 机访问 B 机的 8080 端口超时，但 ping 得通。按层往上走：
+
+```bash
+# 三层通不通
+ping -c3 10.0.0.5                     # 通，0% 丢包，RTT 0.3 ms
+
+# 四层通不通
+nc -vz 10.0.0.5 8080                  # 超时
+nc -vz 10.0.0.5 22                    # 成功
+
+# 对端在不在听
+ssh 10.0.0.5 'ss -tlnp | grep 8080'
+# LISTEN 0 128 127.0.0.1:8080          ← 找到了
 ```
 
-结论：链路与网关正常，问题在远端主机、路由或防火墙。'''),
- advanced=('ARP 欺骗与防护', '''ARP 协议无认证，攻击者可以发送伪造的 ARP Reply，让受害主机把流量发到攻击者机器（中间人）。
+**根因是服务绑在 `127.0.0.1` 而不是 `0.0.0.0`**，外部根本连不上。
 
-防护手段：
+整个过程四条命令，每条排除一类可能：
 
-- 交换机开启 DHCP Snooping 与动态 ARP 检测（DAI）；
-- 关键主机配置静态 ARP 条目；
-- 使用 802.1X 或网络访问控制。
+| 命令 | 排除了什么 |
+| --- | --- |
+| `ping` | 三层不通、路由问题、物理链路 |
+| `nc -vz 8080` | 确认问题出在四层以上 |
+| `nc -vz 22` | 排除「防火墙把整台机器挡了」 |
+| `ss -tlnp` | 区分「没监听」「监听在别的地址」「被防火墙挡」 |
 
-在云虚拟网络中，底层已替代了传统 ARP 广播，但同理的「邻居解析」机制仍存在。''')
+**第三条最容易被跳过，但它很关键**：如果 22 也连不上，说明是网络路径上的防火墙；只有 8080 连不上，才轮到查服务本身。
+
+如果 `ss` 显示监听在 `0.0.0.0:8080` 却还是连不上，下一步是看防火墙：
+
+```bash
+# 对端的入站规则
+ssh 10.0.0.5 'iptables -L INPUT -n -v --line-numbers'
+
+# 还是不行就抓包，看 SYN 到没到
+ssh 10.0.0.5 'tcpdump -ni any port 8080 -c 10'
+```
+
+**抓包是最后一步，也是最确定的一步**：SYN 到了但没有 SYN+ACK，是对端拒绝或丢弃；SYN 根本没到，问题在路径上。
+'''),
+ advanced=('ARP 欺骗与防护', r'''
+二层没有任何身份验证，这是 ARP 欺骗成立的全部原因：
+
+<figure class="fig">
+<svg viewBox="0 0 760 272" class="dg" role="img" aria-label="图 3：攻击者伪造 ARP 应答把流量引到自己这里">
+<text class="th" x="380" y="28" text-anchor="middle">谁都可以说「网关的 MAC 是我」</text>
+<rect class="b1" x="30" y="66" width="150" height="40" rx="8"/>
+<text class="ts" x="105" y="86" text-anchor="middle" dominant-baseline="middle">主机 A</text>
+<text class="ts" x="265" y="76" text-anchor="middle">谁是 10.0.0.1</text>
+<line class="l" x1="180" y1="90" x2="348" y2="90" marker-end="url(#arr)"/>
+<rect class="b2" x="350" y="66" width="150" height="40" rx="8"/>
+<text class="ts" x="425" y="86" text-anchor="middle" dominant-baseline="middle">真网关</text>
+<rect class="b4" x="350" y="126" width="150" height="40" rx="8"/>
+<text class="ts" x="425" y="146" text-anchor="middle" dominant-baseline="middle">攻击者</text>
+<line class="la" x1="350" y1="140" x2="182" y2="104" marker-end="url(#arr-a)"/>
+<text class="ta" x="610" y="146" text-anchor="middle">抢先回一个假应答</text>
+<text class="ta" x="380" y="202" text-anchor="middle">A 的 ARP 表被改写，之后所有出网流量都先到攻击者手里</text>
+<rect class="bg" x="40" y="216" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="234" text-anchor="middle" dominant-baseline="middle">ARP 协议里没有任何签名或认证，收到就信，后到的覆盖先到的</text>
+<text class="ts" x="380" y="254" text-anchor="middle" dominant-baseline="middle">甚至不用等请求，直接发免费 ARP 就能主动污染别人的表</text>
+</svg>
+<figcaption>图 3：这不是实现 bug，是协议设计年代就没考虑这件事</figcaption>
+</figure>
+
+**检测很简单，防护要靠别的层。**
+
+检测：
+
+```bash
+# 看 ARP 表里有没有同一个 MAC 对应多个 IP，或者网关 MAC 变了
+ip neigh show
+arpwatch -i eth0        # 持续监控 MAC 变化并告警
+```
+
+防护手段按部署位置分三类：
+
+| 位置 | 手段 | 实际效果 |
+| --- | --- | --- |
+| 主机 | 静态 ARP 绑定 | 有效，但运维成本高，设备一换就要改 |
+| **交换机** | **DAI（动态 ARP 检测）** | **最有效**，在源头丢掉伪造的 ARP |
+| 应用 | 全链路 TLS | 拦不住劫持，但能让劫持者看不到也改不了 |
+
+**第二行是真正的解法。** 交换机配合 DHCP Snooping 建立「哪个端口对应哪个 IP 和 MAC」的绑定表，不符合的 ARP 直接丢弃。这从源头解决问题，而且对终端透明。
+
+**第三行是现实中最可靠的兜底。** 即使流量被引到攻击者那里，全站 HTTPS 加上证书校验，攻击者既看不到内容也改不了——**他只能知道「A 在访问某个 IP」，这就是零信任思路的起点**：不假设网络内部是安全的，而是让每一跳都自己验证。
+''')
 )
 
 write(
@@ -404,22 +606,86 @@ write(
    '无状态地址自动配置：主机根据路由器通告的前缀自行生成全球地址，无需 DHCP。'),
   ('常见 IPv6 过渡技术有哪些？',
    '双栈、隧道（如 6in4）与 NAT64/DNS64；双栈最常用。')],
- example=('常用命令', '''```bash
-ip -6 addr show
-ip -6 route show
-ping6 2001:4860:4860::8888
-dig AAAA example.com
+ example=('常用命令', r'''
+IPv6 地址一眼认出属于哪一类：
 
-# 链路本地地址必须指定接口
-ping6 fe80::1%eth0
-```'''),
- advanced=('IPv6 的安全模型变化', '''IPv6 地址空间巨大，端口扫描变得不现实，但这不等于更安全：
+```text
+2001:db8::/32      全球单播（2000::/3 都是），相当于 IPv4 公网地址
+fe80::/10          链路本地，每个接口自动有一个，只在本链路有效
+fc00::/7           唯一本地地址 ULA，相当于 IPv4 的私网
+ff00::/8           组播，IPv6 没有广播，全部用组播代替
+::1/128            环回，相当于 127.0.0.1
+```
 
-- 全球单播地址暴露在互联网上，需要主机防火墙；
-- 扩展头可能被用于规避防火墙规则，需支持完整解析；
-- RA 欺骗可让主机把流量发到伪造路由器，需 RA Guard 防护。
+常用命令：
 
-把 IPv6 当成「另一套需要同等防护的网络」，而不是天然安全的网络。''')
+```bash
+ip -6 addr show                        # 看本机 IPv6 地址
+ip -6 route show                       # 看 IPv6 路由
+ping6 -c3 2001:4860:4860::8888         # 测连通
+ip -6 neigh show                       # 邻居表，相当于 ARP 表
+traceroute6 ipv6.google.com
+```
+
+**一个接口通常同时有好几个 IPv6 地址**，这和 IPv4 很不一样：
+
+```text
+inet6 2001:db8:1::a1b2/64 scope global dynamic        # SLAAC 自动配的
+inet6 2001:db8:1::f00d/64 scope global temporary      # 隐私扩展临时地址
+inet6 fe80::1234:5678/64 scope link                   # 链路本地，必有
+```
+
+**第二个「临时地址」是隐私扩展**（RFC 4941）：如果地址后 64 位总是由 MAC 推导出来，那么同一台设备换到任何网络都能被追踪。临时地址每隔一段时间（通常一天）换一个，用于主动发起的连接。
+
+这带来一个很实际的运维影响：**服务端看到的客户端 IPv6 地址会变**，所以基于 IP 的限流、白名单、会话绑定在 IPv6 下不可靠。通常要退一步，**按 /64 前缀**来做——因为一个终端的所有临时地址都在同一个 /64 里。
+'''),
+ advanced=('IPv6 的安全模型变化', r'''
+IPv6 最大的安全变化不是协议本身，是没有了 NAT：
+
+<figure class="fig">
+<svg viewBox="0 0 760 282" class="dg" role="img" aria-label="图 3：IPv4 的 NAT 隐式防火墙在 IPv6 下不再存在">
+<text class="th" x="380" y="28" text-anchor="middle">NAT 曾经顺便当了一道墙</text>
+<rect class="bg" x="30" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="195" y="74" text-anchor="middle">IPv4 加 NAT</text>
+<text class="ts" x="195" y="104" text-anchor="middle">内网地址外部不可达</text>
+<text class="ts" x="195" y="128" text-anchor="middle">没有映射表项就进不来</text>
+<text class="ts" x="195" y="152" text-anchor="middle">入站默认被挡</text>
+<text class="ta" x="195" y="180" text-anchor="middle">安全是副作用，不是设计目标</text>
+<rect class="bg" x="400" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="565" y="74" text-anchor="middle">IPv6 端到端</text>
+<text class="ts" x="565" y="104" text-anchor="middle">每台设备都有全球可达地址</text>
+<text class="ts" x="565" y="128" text-anchor="middle">没有映射表这一层</text>
+<text class="ts" x="565" y="152" text-anchor="middle">入站默认可达</text>
+<text class="ta" x="565" y="180" text-anchor="middle">必须显式配防火墙</text>
+<text class="ta" x="380" y="226" text-anchor="middle">很多人以为「内网地址」本身就是保护，换到 IPv6 就裸奔了</text>
+<rect class="bg" x="40" y="240" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="257" text-anchor="middle" dominant-baseline="middle">所以 IPv6 部署的第一件事是配入站默认拒绝，而不是配地址</text>
+</svg>
+<figcaption>图 3：失去的不是安全机制，是一个一直被误当成安全机制的副作用</figcaption>
+</figure>
+
+**「NAT 不是防火墙」这句话在 IPv4 时代是学术争论，到 IPv6 就变成了实际事故。** 一台配置里写着 `0.0.0.0` 只绑内网的服务，开了 IPv6 之后可能监听在 `::`，于是直接暴露在公网上——而管理员完全不知道。
+
+几个具体的检查项：
+
+```bash
+# 1 看有没有服务意外监听在 IPv6 全地址
+ss -tlnp | grep ':::'
+
+# 2 确认 IPv6 防火墙规则存在（很多人只配了 iptables，忘了 ip6tables）
+ip6tables -L INPUT -n -v
+
+# 3 看默认策略
+ip6tables -P INPUT DROP
+```
+
+**第二条是最常见的疏漏。** `iptables` 和 `ip6tables` 是两套独立的规则，配了前者不等于配了后者。用 `nftables` 或 `firewalld` 能统一管理，但老系统上这两套分开的情况很普遍。
+
+另外两个变化也值得知道：
+
+- **扫描变难了。** 一个 /64 子网有 1.8e19 个地址，暴力扫描不现实。所以攻击者转向别的途径：DNS 枚举、证书透明日志、NDP 组播。**「扫不到」不等于「找不到」。**
+- **ICMPv6 不能全禁。** IPv4 时代很多人直接丢弃所有 ICMP，在 IPv6 下这会直接断网——邻居发现、路由器通告、PMTUD 全靠它。**必须按类型放行**，这是迁移时最常踩的一脚。
+''')
 )
 
 print('network done')

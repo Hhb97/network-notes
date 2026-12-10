@@ -99,20 +99,40 @@ summary: 计算机网络学习路线与工具箱：先建立分层模型，再�
 
 ## 例子：一次最小实验
 
+三条命令，把四层全部看一遍：
+
 ```bash
-# 1. 看默认路由与本机地址
-ip route | head -5
-ip addr show
+# 1 应用层：看请求和响应的头
+curl -v https://example.com/ 2>&1 | head -30
 
-# 2. 解析一个域名
-dig example.com +short
+# 2 传输层：看连接状态与重传
+ss -tin dst example.com
 
-# 3. 看一次 TCP 连接的状态
-curl -sv https://example.com 2>&1 | grep -E "Connected|SSL|HTTP/"
-
-# 4. 抓 DNS 包
-sudo tcpdump -i any -nn port 53 -c 5
+# 3 网络层与链路层：看真实的包
+sudo tcpdump -ni any host example.com -c 20 -v
 ```
+
+一次完整请求在 tcpdump 里大致是这样：
+
+```text
+IP A.51234 > B.443: Flags [S],  seq 100        三次握手
+IP B.443 > A.51234: Flags [S.], seq 300, ack 101
+IP A.51234 > B.443: Flags [.],  ack 301
+IP A.51234 > B.443: Flags [P.], length 517     TLS ClientHello
+IP B.443 > A.51234: Flags [P.], length 2831    证书链
+...
+IP A.51234 > B.443: Flags [P.], length 230     加密后的 HTTP 请求
+IP B.443 > A.51234: Flags [P.], length 1448    响应，被分成多个段
+IP A.51234 > B.443: Flags [F.]                 四次挥手
+```
+
+**三个一眼就能看出来的事实：**
+
+- **HTTP 在抓包里是看不见的**，因为它在 TLS 里面。能看见的只有「有一个 230 字节的加密载荷」。
+- **一次 HTTPS 请求在真正发数据之前，已经来回了四五趟**：三次握手一趟，TLS 握手两趟。RTT 100 ms 的链路上，这就是 400 ms 还没开始传数据。
+- **响应被切成 1448 字节一段**，这个数是 MTU 1500 减去 IP 头 20 和 TCP 头 32（带选项）算出来的。
+
+**这三件事后面每一章都会再碰到**，所以第一次就该亲手看一遍，而不是只看图。
 
 ## 深化：把每条命令的输出存成笔记
 
@@ -125,13 +145,45 @@ sudo tcpdump -i any -nn port 53 -c 5
 
 ## 进阶：分层模型的局限
 
-OSI 七层是教学模型，真实协议栈并不严格分层：
+七层模型是教学工具，真实协议栈对不上它：
 
-- HTTP/2 的帧层与 TLS 状态机交织；
-- TCP 的拥塞控制依赖 IP 层的 ECN 标记；
-- NAT 让传输层与网络层边界模糊。
+<figure class="fig">
+<svg viewBox="0 0 760 282" class="dg" role="img" aria-label="图 3：OSI 七层模型与真实协议栈的对应关系并不整齐">
+<text class="th" x="380" y="28" text-anchor="middle">模型很整齐，真实协议并不</text>
+<rect class="bg" x="30" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="195" y="74" text-anchor="middle">模型里</text>
+<text class="ts" x="195" y="104" text-anchor="middle">每层只和相邻层说话</text>
+<text class="ts" x="195" y="128" text-anchor="middle">每层职责互不重叠</text>
+<text class="ts" x="195" y="152" text-anchor="middle">换一层不影响别层</text>
+<text class="ta" x="195" y="180" text-anchor="middle">便于教学和讨论</text>
+<rect class="bg" x="400" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="565" y="74" text-anchor="middle">现实中</text>
+<text class="ts" x="565" y="104" text-anchor="middle">TLS 卡在四层和七层之间</text>
+<text class="ts" x="565" y="128" text-anchor="middle">QUIC 把传输层搬进了用户态</text>
+<text class="ts" x="565" y="152" text-anchor="middle">NAT 改四层端口，却在三层设备上</text>
+<text class="ta" x="565" y="180" text-anchor="middle">跨层是常态，不是例外</text>
+<text class="ta" x="380" y="226" text-anchor="middle">所以「这属于第几层」这个问题，常常没有标准答案</text>
+<rect class="bg" x="40" y="240" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="257" text-anchor="middle" dominant-baseline="middle">分层的真正价值是「排查时能分段」，不是给协议归类</text>
+</svg>
+<figcaption>图 3：模型用来切分问题，不是用来给协议发身份证</figcaption>
+</figure>
 
-把分层当**定位问题的方法**，而不是物理事实。遇到跨层现象时，以实际抓包为准。
+**分层在排查时的价值是实打实的**，因为它提供了一套二分法：
+
+```text
+能 ping 通吗         → 三层通不通
+能 telnet 到端口吗   → 四层通不通
+curl 返回什么        → 七层通不通
+```
+
+三步定位到哪一段出问题，比从头猜快得多。这才是该记住分层的理由。
+
+但**把分层当成教条就会出错**，几个常见的例子：
+
+- **「TLS 是第几层」没有意义。** 它既做握手协商（像会话层）又做加密（像表示层），还直接坐在 TCP 上（像应用层）。实际讨论时说「在 TCP 之上、HTTP 之下」就足够清楚。
+- **QUIC 更彻底。** 它把可靠传输、拥塞控制、加密全都放进了 UDP 载荷里，跑在用户态。按模型它是应用层，按职责它是传输层——**而这个分歧完全不影响任何工程决策**。
+- **中间盒子天天跨层。** NAT 网关改 IP 也改端口，负载均衡器读 HTTP 头来决定往哪转发。它们的存在本身就说明「每层只和相邻层说话」在现实中不成立。
 
 ## 常见坑
 

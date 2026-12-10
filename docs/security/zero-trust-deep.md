@@ -103,13 +103,44 @@ summary: 零信任落地：服务身份、mTLS、微分段与策略引擎，理�
 
 ## 例子：服务身份示例
 
+零信任里最基础的一步：**让服务有一个和 IP 无关的身份**。
+
+SPIFFE 的身份格式：
+
 ```text
-SPIFFE ID: spiffe://example.com/ns/prod/sa/payment
-证书 SAN 中携带该 ID
-策略：payment 可访问 db-orders:5432，不可访问 db-users
+spiffe://example.com/ns/prod/sa/order-service
+         ↑ 信任域      ↑ 命名空间  ↑ 服务账号
 ```
 
-授权时不再看 source IP 是否属于内网，而是看证书中的服务身份。
+这个 ID 被写进证书的 SAN 扩展里：
+
+```bash
+# 看工作负载拿到的证书身份
+openssl x509 -in /run/secrets/svid.pem -noout -text | grep -A2 'Subject Alternative Name'
+# URI:spiffe://example.com/ns/prod/sa/order-service
+```
+
+**和传统做法的对比：**
+
+| | 传统 | SPIFFE |
+| --- | --- | --- |
+| 身份是什么 | IP 地址或网段 | 一个和位置无关的 URI |
+| 怎么验证 | 看源 IP 在不在白名单 | 验证 mTLS 证书 |
+| 扩容时 | 要更新白名单 | 自动，新实例签发同样的 ID |
+| 跨集群 | 要打通网络、规划地址 | 身份不变，网络怎么变都行 |
+
+**第三行是实际收益最大的一条。** 基于 IP 的策略在 Kubernetes 里几乎无法维护——Pod IP 每次重建都变，一个 Deployment 滚动更新就能让白名单全部失效。
+
+证书的生命周期很短，这是设计使然：
+
+```text
+典型有效期：1 小时到 24 小时
+自动轮换：工作负载 API 在过期前推送新证书
+```
+
+**短有效期替代了吊销机制。** 传统 PKI 要维护 CRL 或 OCSP，而那套东西在大规模下很难用好（吊销列表会很大、OCSP 查询会成为单点）。**证书一小时就过期，被盗用的窗口也只有一小时**——用「自动续期」换掉了「吊销」这个难题。
+
+代价是签发系统必须高可用：**它挂了，一小时之后所有服务之间的调用全断**。
 
 ## 深化：先观测再拦截
 
@@ -122,13 +153,47 @@ SPIFFE ID: spiffe://example.com/ns/prod/sa/payment
 
 ## 进阶：策略决策与执行分离
 
-零信任架构通常分为：
+零信任落地时最重要的一个架构选择，是把「判断」和「执行」拆开：
 
-- PDP（策略决策点）：根据身份、设备与上下文决定是否允许；
-- PEP（策略执行点）：在请求路径上执行决策（Sidecar、网关、主机防火墙）；
-- 控制平面：分发策略与收集遥测。
+<figure class="fig">
+<svg viewBox="0 0 760 276" class="dg" role="img" aria-label="图 3：策略执行点与策略决策点分离的架构">
+<text class="th" x="380" y="28" text-anchor="middle">谁来拦，和谁来判断，不是同一个组件</text>
+<rect class="b1" x="30" y="66" width="140" height="44" rx="8"/>
+<text class="ts" x="100" y="88" text-anchor="middle" dominant-baseline="middle">调用方</text>
+<line class="l" x1="170" y1="88" x2="198" y2="88" marker-end="url(#arr)"/>
+<rect class="b3" x="200" y="66" width="180" height="44" rx="8"/>
+<text class="ts" x="290" y="82" text-anchor="middle" dominant-baseline="middle">执行点 PEP</text>
+<text class="ts" x="290" y="100" text-anchor="middle" dominant-baseline="middle">在数据路径上</text>
+<line class="la" x1="290" y1="110" x2="290" y2="138" marker-end="url(#arr-a)"/>
+<rect class="b5" x="200" y="142" width="180" height="44" rx="8"/>
+<text class="ts" x="290" y="158" text-anchor="middle" dominant-baseline="middle">决策点 PDP</text>
+<text class="ts" x="290" y="176" text-anchor="middle" dominant-baseline="middle">不在数据路径上</text>
+<line class="l" x1="380" y1="88" x2="408" y2="88" marker-end="url(#arr)"/>
+<rect class="b2" x="410" y="66" width="140" height="44" rx="8"/>
+<text class="ts" x="480" y="88" text-anchor="middle" dominant-baseline="middle">被调方</text>
+<text class="ta" x="640" y="88" text-anchor="middle">放行才到这里</text>
+<text class="ta" x="380" y="216" text-anchor="middle">分开之后，策略可以集中管理，而执行分散在每一跳</text>
+<rect class="bg" x="40" y="230" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="247" text-anchor="middle" dominant-baseline="middle">但每次调用都问一次决策点，延迟和可用性都扛不住</text>
+</svg>
+<figcaption>图 3：最后那句决定了实现方式——决策结果必须能缓存或下发</figcaption>
+</figure>
 
-这种分离让策略集中一致、执行点可以分布 everywhere。
+**解决「每次都问」的两种做法：**
+
+```text
+缓存决策结果     执行点缓存一段时间，策略变更有延迟
+下发策略到本地   决策点把编译好的策略推给每个执行点，本地直接判断
+```
+
+第二种是主流（Istio、OPA 的典型部署都是这样）。它把「决策」提前到了策略下发时，运行时只是在本地查表——**延迟从一次 RPC 降到几微秒**。
+
+代价是**策略变更的生效时间**：改一条策略，要等它推到所有执行点。这个窗口通常是秒级，但在「紧急封禁某个服务」这类场景下要特别注意——**你以为封了，其实还有几秒的窗口**。
+
+另外两个实践要点：
+
+- **失败时该放行还是拒绝。** 决策点挂了、或者策略推不下来时，执行点怎么办？「失败放行」保可用性但有安全风险，「失败拒绝」保安全但一个组件挂了全站不可用。**多数系统选的是「用上一份有效策略继续工作」**——这是第三条路，前提是策略要在本地持久化。
+- **审计日志从执行点出，不从决策点出。** 决策点只知道「有人问了一次」，执行点才知道「这次调用最终怎么样了」。两边的日志对不上时，以执行点为准。
 
 ## 常见坑
 

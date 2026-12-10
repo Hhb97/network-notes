@@ -113,14 +113,48 @@ GET/HEAD/OPTIONS 是安全且幂等的；PUT/DELETE 幂等但不安全；POST �
 
 ## 例子：条件请求
 
-```bash
-curl -I https://example.com/app.js
-# ETag: "abc123"
-# Cache-Control: public, max-age=3600
+浏览器第二次请求同一个资源时，带上条件头就能省掉整个响应体：
 
-curl -H 'If-None-Match: "abc123"' -I https://example.com/app.js
-# HTTP/2 304
+```text
+第一次响应
+  HTTP/1.1 200 OK
+  ETag: "33a64df5"
+  Last-Modified: Wed, 01 Jan 2025 10:00:00 GMT
+  Cache-Control: max-age=60
+  Content-Length: 148293
+
+第二次请求（60 秒后，缓存已过期）
+  GET /app.js HTTP/1.1
+  If-None-Match: "33a64df5"
+
+第二次响应
+  HTTP/1.1 304 Not Modified
+  Content-Length: 0          ← 省掉了 148 KB
 ```
+
+**省下的是流量，但没省下往返。** 304 仍然要一个完整的 RTT。所以三种缓存策略的实际效果差别很大：
+
+| 策略 | 第二次请求 | 耗时（RTT 50 ms） |
+| --- | --- | --- |
+| 无缓存头 | 完整下载 148 KB | 50 ms + 传输时间 |
+| `max-age` 未过期 | **不发请求** | **0 ms** |
+| `max-age` 过期 + ETag | 发请求，收 304 | 50 ms |
+
+**第二行才是真正的优化。** 所以静态资源的正确做法是：
+
+```text
+带哈希的文件名（app.33a64df5.js）
+  → Cache-Control: max-age=31536000, immutable
+  → 一年内永远不再请求，内容变了文件名也变
+
+HTML 入口文件
+  → Cache-Control: no-cache
+  → 每次都验证，但通常拿到 304，只花一个 RTT
+```
+
+`no-cache` 这个名字很有误导性：**它不是「不缓存」，是「缓存了但每次都要验证」**。真正的不缓存是 `no-store`。
+
+两个配合起来，一次回访的开销就是：一个 304（HTML）加零个请求（所有静态资源）——**而不是几十个 304**。
 
 ## 深化：域名分片在 HTTP/2 下是反模式
 
@@ -133,11 +167,44 @@ curl -H 'If-None-Match: "abc123"' -I https://example.com/app.js
 
 ## 进阶：HPACK 与动态表
 
-HPACK 通过静态表、动态表与哈夫曼编码压缩头部。动态表在连接上维护，跨请求复用相同头字段。
+HTTP/2 的头部压缩省掉的量，比大多数人估计的多：
 
-- 大量唯一头部（如带随机 token）会污染动态表，反而降低压缩率；
-- 连接复用率越高，HPACK 收益越大；
-- HTTP/3 的 QPACK 针对 QUIC 乱序做了适配。
+<figure class="fig">
+<svg viewBox="0 0 760 272" class="dg" role="img" aria-label="图 3：HTTP 头部在多次请求中被动态表压缩的效果">
+<text class="th" x="380" y="28" text-anchor="middle">同样的头，发第二次只要几个字节</text>
+<text class="ts" x="24" y="76" dominant-baseline="middle">HTTP/1.1 每次</text>
+<rect class="b4" x="190" y="62" width="500" height="28" rx="5"/>
+<text class="ts" x="440" y="76" text-anchor="middle" dominant-baseline="middle">约 800 字节，Cookie 和 User-Agent 每次重发</text>
+<text class="ts" x="24" y="112" dominant-baseline="middle">HTTP/2 第一次</text>
+<rect class="b3" x="190" y="98" width="300" height="28" rx="5"/>
+<text class="ts" x="340" y="112" text-anchor="middle" dominant-baseline="middle">约 480 字节，静态表加哈夫曼编码</text>
+<text class="ts" x="24" y="148" dominant-baseline="middle">HTTP/2 之后每次</text>
+<rect class="b2" x="190" y="134" width="30" height="28" rx="5"/>
+<text class="ts" x="232" y="148" dominant-baseline="middle">约 20 字节，只发索引号</text>
+<text class="ta" x="380" y="186" text-anchor="middle">一个页面上百个请求，省下的是几十 KB 的上行流量</text>
+<rect class="bg" x="40" y="200" width="680" height="56" rx="9"/>
+<text class="ts" x="380" y="218" text-anchor="middle" dominant-baseline="middle">上行带宽通常比下行小得多，这几十 KB 的影响被低估了</text>
+<text class="ts" x="380" y="240" text-anchor="middle" dominant-baseline="middle">代价：两端要各维护一份动态表，而且必须严格同步</text>
+</svg>
+<figcaption>图 3：第三行那个 20 字节里，大部分是索引号而不是内容</figcaption>
+</figure>
+
+HPACK 的三层机制叠在一起：
+
+```text
+静态表      61 个预定义的常见头，比如 :method GET 就是索引 2
+动态表      本连接出现过的头，按出现顺序编号，双方各存一份
+哈夫曼编码  对确实要传的字面值做压缩，中文和长 URL 上效果明显
+```
+
+**动态表必须严格同步，这带来一个重要约束：HPACK 的状态是连接级的。** 所以：
+
+- **连接断了，压缩状态全部丢失**，重连后第一批请求又要发完整头部。这是「连接复用」在 HTTP/2 下更重要的原因之一。
+- **中间代理如果要改头部，必须完整解压再重新压缩**，不能像 HTTP/1.1 那样直接改一行文本。这让七层代理的开销变大了。
+
+**HTTP/3 换成了 QPACK，原因正在这里。** QUIC 的多个流之间不保证顺序，而 HPACK 要求严格按序更新动态表——顺序乱了两边的表就对不上。QPACK 把动态表的更新放到独立的单向流上，并允许请求流「引用还未确认的表项时降级为字面值」，**用一点压缩率换来了不被队头阻塞**。
+
+这是个很典型的取舍：**上层协议换了底层，原来的优化就得跟着重新设计**。
 
 ## 常见坑
 

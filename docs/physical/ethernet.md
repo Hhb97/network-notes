@@ -103,16 +103,44 @@ VLAN 用标签把一台物理交换机划分成多个逻辑广播域。Trunk 链
 
 ## 例子：MTU 探测
 
+用 ping 带「不分片」标志，二分法找出路径 MTU：
+
 ```bash
-# IPv4: 1500 MTU 对应 ICMP payload 1472（20 IP + 8 ICMP）
-ping -M do -s 1472 8.8.8.8
-
-# 逐步减小 payload，找到可通过的最大值
-ping -M do -s 1372 8.8.8.8
-
-# Linux 查看接口 MTU
-ip link show eth0
+# -M do 禁止分片，-s 是 ICMP 数据长度（不含头）
+ping -M do -s 1472 example.com    # 1472 + 8 + 20 = 1500，刚好
+ping -M do -s 1473 example.com    # 报 "Frag needed"，说明 MTU < 1501
 ```
+
+几个常见环境的实际 MTU：
+
+| 环境 | MTU | 能 ping 的最大 -s |
+| --- | --- | --- |
+| 标准以太网 | 1500 | 1472 |
+| PPPoE 拨号 | 1492 | 1464 |
+| IPsec 隧道 | 约 1400 | 约 1372 |
+| WireGuard | 1420 | 1392 |
+| 数据中心巨型帧 | 9000 | 8972 |
+
+**那个 -s 的值等于 MTU 减 28**（IP 头 20 + ICMP 头 8），这是最容易算错的地方。
+
+MTU 配错的典型症状很有特点：
+
+```text
+ping 通、小请求正常、SSH 能登录
+但下载大文件卡住、HTTPS 握手到证书那一步挂掉
+```
+
+**原因是握手包都很小，而证书链和数据传输会产生满 MTU 的包。** 这些大包在中间某一跳被丢了，而且如果那一跳没有正确返回 ICMP「需要分片」消息（被防火墙拦了是常事），发送端根本不知道该减小包——这就是 PMTUD 黑洞。
+
+应急处理是降 MSS：
+
+```bash
+# 让 TCP 协商时就把段大小压下去
+iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN \
+  -j TCPMSS --clamp-mss-to-pmtu
+```
+
+**这是网关设备上最常见的一条规则**，它存在的全部理由就是「ICMP 经常被拦，PMTUD 不可靠」。
 
 ## 深化：MTU 问题怎么定位
 
@@ -125,13 +153,42 @@ ip link show eth0
 
 ## 进阶：生成树与环路
 
-二层环路会导致广播风暴。STP/RSTP 通过阻塞冗余链路消除环路，故障时再启用备份路径。
+二层网络里接错一根线的后果，比三层严重得多：
 
-工程要点：
+<figure class="fig">
+<svg viewBox="0 0 760 276" class="dg" role="img" aria-label="图 3：二层环路导致广播帧无限循环并指数放大">
+<text class="th" x="380" y="28" text-anchor="middle">一个广播帧，在环里永远转下去</text>
+<rect class="b1" x="120" y="62" width="150" height="40" rx="8"/>
+<text class="ts" x="195" y="82" text-anchor="middle" dominant-baseline="middle">交换机 A</text>
+<rect class="b1" x="490" y="62" width="150" height="40" rx="8"/>
+<text class="ts" x="565" y="82" text-anchor="middle" dominant-baseline="middle">交换机 B</text>
+<rect class="b1" x="305" y="148" width="150" height="40" rx="8"/>
+<text class="ts" x="380" y="168" text-anchor="middle" dominant-baseline="middle">交换机 C</text>
+<line class="la" x1="270" y1="82" x2="486" y2="82" marker-end="url(#arr-a)"/>
+<line class="la" x1="565" y1="102" x2="455" y2="150" marker-end="url(#arr-a)"/>
+<line class="la" x1="305" y1="160" x2="200" y2="106" marker-end="url(#arr-a)"/>
+<text class="ts" x="380" y="72" text-anchor="middle">广播帧</text>
+<text class="ta" x="380" y="216" text-anchor="middle">三层没有 TTL 那样的跳数限制，帧会一直转</text>
+<rect class="bg" x="40" y="230" width="680" height="40" rx="9"/>
+<text class="ts" x="380" y="248" text-anchor="middle" dominant-baseline="middle">每台交换机还会向其他所有端口复制一份，于是指数放大</text>
+<text class="ts" x="380" y="264" text-anchor="middle" dominant-baseline="middle">几秒钟就能把整个二层域的带宽吃光，这叫广播风暴</text>
+</svg>
+<figcaption>图 3：以太网帧头里没有 TTL 字段，这是环路致命的根本原因</figcaption>
+</figure>
 
-- 接入层开启 STP 边缘端口，避免终端接入时等待收敛；
-- 环路一旦形成，交换机会 CPU 飙升、MAC 表震荡；
-- 云环境中很多二层转发被软件实现，环路危害同样存在。
+**三层为什么没这个问题？** 因为 IP 头里有 TTL，每经过一个路由器减一，到 0 就丢弃。路由环路会让包绕几十跳后消失，顶多浪费点带宽。**以太网帧头没有这个字段**，所以帧一旦进了环就永远出不来。
+
+生成树协议（STP）的作用就是**主动把某些端口阻塞掉**，把带环的物理拓扑裁成一棵无环的树：
+
+```text
+物理上  A—B、B—C、C—A 三条线都插着
+逻辑上  STP 把 C—A 那条阻塞，变成 A—B—C 一条链
+A—B 断了  STP 重新计算，把 C—A 放开
+```
+
+它的代价是**收敛时间**：经典 STP 要 30 到 50 秒，这期间网络不通。RSTP 优化到几秒，但在大二层里仍然是个风险。
+
+**所以现代数据中心的做法是不用 STP，改成三层到接入**：每台交换机之间跑路由协议（有 TTL 保护），二层域缩到单个机架甚至单台交换机。环路问题从「要靠协议解决」变成「结构上不存在」——**这比优化 STP 的收敛时间有效得多**。
 
 ## 常见坑
 

@@ -1,6 +1,6 @@
 ---
 level: 进阶
-tags: [Socket, 内核缓冲, backlog, SO_REUSEADDR, 非阻塞IO]
+tags: [Socket, 内核缓冲, backlog, SO_REUSEADDR, 非阻塞 IO]
 summary: Socket 编程与内核缓冲：listen backlog、发送/接收缓冲、端口复用与非阻塞 IO 的真实行为。
 ---
 
@@ -107,19 +107,49 @@ epoll 的 ET 模式要求一次事件内读完所有数据，否则后续不再�
 
 ## 例子：查看 Socket 缓冲
 
-```c
-int sz;
-socklen_t len = sizeof(sz);
-getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sz, &len);
-printf("send buffer actual: %d\n", sz);
-```
-
-Linux 上还可查看：
+缓冲区大小直接决定了单连接吞吐上限：
 
 ```bash
-cat /proc/sys/net/ipv4/tcp_wmem
-cat /proc/sys/net/core/wmem_max
+# 看默认值和上限：最小 默认 最大
+cat /proc/sys/net/ipv4/tcp_rmem      # 4096  131072  6291456
+cat /proc/sys/net/ipv4/tcp_wmem      # 4096   16384  4194304
+
+# 看某条连接实际用了多少
+ss -tmi dst 10.0.0.5
 ```
+
+`ss -tmi` 的输出里几个关键字段：
+
+```text
+skmem:(r0,rb131072,t0,tb16384,...)
+         ↑ 接收缓冲已用  ↑ 接收缓冲大小  ↑ 发送缓冲已用  ↑ 发送缓冲大小
+cwnd:10 ssthresh:7 rtt:103.5/2.1 send 1.1Mbps
+```
+
+**把上一页的 BDP 代进来看**：RTT 103.5 ms，接收缓冲 131072 字节：
+
+```text
+理论吞吐上限 = 131072 / 0.1035 ≈ 1.27 MB/s ≈ 10 Mbps
+```
+
+而 `send 1.1Mbps` 远低于这个——说明瓶颈不在缓冲区，在 `cwnd:10`（拥塞窗口只有 10 个段）。
+
+**这两个窗口的关系要分清：**
+
+| | 决定者 | 反映什么 |
+| --- | --- | --- |
+| 接收窗口 rwnd | 接收方的缓冲区 | 对方处理得过来吗 |
+| 拥塞窗口 cwnd | 发送方根据丢包推测 | 网络扛得住吗 |
+| 实际发送窗口 | **两者取小** | — |
+
+所以调优时要先看是哪一个在卡：
+
+```text
+rwnd 小 → 调接收方的 tcp_rmem，或者接收方读得太慢
+cwnd 小 → 网络有丢包，调缓冲没用，要查链路
+```
+
+**「调大缓冲区没效果」十次有八次是因为卡在 cwnd 上**——而那是网络问题，不是配置问题。
 
 ## 深化：close 不代表数据已送达
 
@@ -132,13 +162,47 @@ cat /proc/sys/net/core/wmem_max
 
 ## 进阶：SO_REUSEPORT 与负载均衡
 
-多个 Socket 绑定同一端口时，内核按五元组哈希把新连接分发到不同 Socket，避免单进程 accept 瓶颈。
+多进程监听同一个端口，两种做法差别很大：
 
-注意：
+<figure class="fig">
+<svg viewBox="0 0 760 282" class="dg" role="img" aria-label="图 3：共享监听套接字与 SO_REUSEPORT 两种多进程监听方式">
+<text class="th" x="380" y="28" text-anchor="middle">多个进程抢同一个端口，谁来分活</text>
+<rect class="bg" x="30" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="195" y="74" text-anchor="middle">传统做法：共享一个监听套接字</text>
+<text class="ts" x="195" y="104" text-anchor="middle">父进程 listen，子进程各自 accept</text>
+<text class="ts" x="195" y="128" text-anchor="middle">一个新连接来了，所有进程被唤醒</text>
+<text class="ts" x="195" y="152" text-anchor="middle">只有一个抢到，其余白醒一次</text>
+<text class="ta" x="195" y="180" text-anchor="middle">惊群，而且分配不均</text>
+<rect class="bg" x="400" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="565" y="74" text-anchor="middle">SO_REUSEPORT</text>
+<text class="ts" x="565" y="104" text-anchor="middle">每个进程各有一个监听套接字</text>
+<text class="ts" x="565" y="128" text-anchor="middle">内核按四元组哈希决定给谁</text>
+<text class="ts" x="565" y="152" text-anchor="middle">只唤醒那一个进程</text>
+<text class="ta" x="565" y="180" text-anchor="middle">没有惊群，分配也均匀</text>
+<text class="ta" x="380" y="226" text-anchor="middle">相当于把负载均衡做进了内核，不需要前面再加一层</text>
+<rect class="bg" x="40" y="240" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="257" text-anchor="middle" dominant-baseline="middle">代价：进程重启时它那份连接会被重置，要配合优雅退出</text>
+</svg>
+<figcaption>图 3：右边那种分配是内核算哈希，所以长连接会一直落在同一个进程</figcaption>
+</figure>
 
-- 每个 Socket 应有独立的事件循环，避免跨线程争用；
-- 连接建立后固定归属某个 Socket，不能用它做请求级负载均衡；
-- 配合 `SO_REUSEADDR` 才能快速重启服务。
+**最后那个代价要具体说。** 内核的哈希表在进程集合变化时会重算，所以：
+
+```text
+四个 worker 进程，杀掉一个
+→ 哈希桶从 4 个变成 3 个
+→ 已有连接的归属可能改变，而那个进程并没有这些连接的状态
+→ 部分连接被重置
+```
+
+Nginx 在用 `reuseport` 时要靠「老进程先停止 accept、处理完存量连接再退出」来规避。**不做这一步，每次 reload 都会断一批连接**——而这在压测时看不出来，只有线上 reload 时才暴露。
+
+另外两个实际注意点：
+
+- **哈希是按四元组算的**，所以同一个客户端的多条连接可能分到不同进程，而同一条连接始终在一个进程。这正好是想要的性质。
+- **进程数要和 CPU 核数对齐**，并且配上 CPU 亲和。否则内核分得很均匀，而进程在核之间来回迁移，前面讲过的缓存失效代价就全回来了。
+
+**SO_REUSEPORT 的本质是把「连接分发」从用户态挪进内核**——和前面 I/O 那一章「把搬数据从 CPU 挪给 DMA」是同一类优化：**让更靠近数据的那一层来做决定**。
 
 ## 常见坑
 

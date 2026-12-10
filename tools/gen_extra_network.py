@@ -151,7 +151,7 @@ write(
      '图 1：BGP 路由从宣告到进入路由表的链路',
      head='BGP 交换的是路径与策略',foot='LocalPref 管出口 · MED 管入口 · 前缀过滤是底线'),
  ('多线接入不是双活',
-  ['两条运营商线路若没有策略与health check，故障切换可能依赖 BGP 收敛，耗时分钟级。',
+  ['两条运营商线路若没有策略与 health check，故障切换可能依赖 BGP 收敛，耗时分钟级。',
    '出口流量可用 Local Preference 控制，入口流量要靠 MED/Prepend/Anycast。',
    '监控邻居状态与路由数量突变，比只看接口 up/down 更有效。'],
  ('RPKI 逐渐普及', '前缀来源验证能挡住大部分误宣告与劫持，部署时要确认上游支持。')),
@@ -165,29 +165,102 @@ write(
    'BGP 是策略驱动，运营目标（成本、容量、合规）优先于路径长度。'),
   ('路由泄露与劫持怎么防护？',
    '使用前缀列表过滤、Max Prefix 限制、RPKI 验证来源，并监控路由数量突变。')],
- example=('一条策略示例', '''```text
-route-map SET_LOCAL_PREF permit 10
-  match community 100
-  set local-preference 200
-!
-router bgp 65001
-  neighbor 203.0.113.1 route-map SET_LOCAL_PREF in
+ example=('一条策略示例', r'''
+BGP 选路有一套固定的优先级顺序，背下来就不会猜：
+
+```text
+1. 权重 Weight          思科私有，只在本路由器内有效，越大越好
+2. 本地优先级 LOCAL_PREF  AS 内部传递，越大越好 —— 控制出流量
+3. 本地始发的路由        自己宣告的优先
+4. AS_PATH 长度         越短越好
+5. 起源类型             IGP < EGP < Incomplete
+6. MED                  越小越好 —— 建议别人怎么进来
+7. eBGP 优于 iBGP
+8. 到下一跳的 IGP 度量   越小越好
 ```
 
-给带有 Community 100 的路由提高本地优先级，使其成为首选出口。'''),
- advanced=('BGP 收敛与 GR', '''BGP 故障收敛可能很慢，因为要撤销并重新计算大量前缀。缓解手段：
+**第 2 条和第 6 条最常用，而且方向相反：**
 
-- BFD 快速检测链路故障，避免等待 BGP hold timer；
-- Graceful Restart 在控制面重启时保留转发；
-- Add-Path 与多路广告提升路径多样性；
-- 路由反射器分层减少 iBGP 全互联规模。
+```text
+LOCAL_PREF  我说了算，决定「我的流量从哪出去」
+MED         建议对方，决定「对方的流量从哪进来」
+            但对方可以无视它，所以只是建议
+```
 
-设计时要权衡收敛速度与路由表规模。''')
+一个双出口的典型配置：
+
+```text
+主线路：进来的路由打 LOCAL_PREF 200
+备线路：进来的路由打 LOCAL_PREF 100
+→ 出流量全部走主线路，主线路断了自动切备用
+```
+
+想控制入流量就麻烦得多：
+
+```text
+手段一：对备线路宣告时把 AS_PATH 做长（AS-PATH prepending）
+        自己的 AS 号重复三次，让别人觉得这条路远
+手段二：设 MED，但只对直连的同一个邻居 AS 有效
+手段三：宣告更具体的前缀（/24 比 /23 优先）—— 最有效也最招人烦
+```
+
+**「控制入流量比出流量难得多」是 BGP 的基本事实**，因为路由怎么选最终是对方决定的。手段一和手段三都属于「影响」而不是「控制」，对方完全可以用 LOCAL_PREF 覆盖掉你的所有努力。
+'''),
+ advanced=('BGP 收敛与 GR', r'''
+BGP 的收敛慢是设计出来的，不是缺陷：
+
+<figure class="fig">
+<svg viewBox="0 0 760 276" class="dg" role="img" aria-label="图 3：BGP 收敛过程中各段耗时">
+<text class="th" x="380" y="28" text-anchor="middle">一条路由撤销，传遍全网要多久</text>
+<text class="ts" x="24" y="76" dominant-baseline="middle">① 发现邻居挂了</text>
+<rect class="b4" x="200" y="62" width="300" height="26" rx="5"/>
+<text class="ts" x="512" y="76" dominant-baseline="middle">保活超时默认 180 秒</text>
+<text class="ts" x="24" y="112" dominant-baseline="middle">② 本地重新选路</text>
+<rect class="b2" x="200" y="98" width="20" height="26" rx="5"/>
+<text class="ts" x="232" y="112" dominant-baseline="middle">很快</text>
+<text class="ts" x="24" y="148" dominant-baseline="middle">③ 向邻居通告变化</text>
+<rect class="b3" x="200" y="134" width="60" height="26" rx="5"/>
+<text class="ts" x="272" y="148" dominant-baseline="middle">受最小通告间隔限制，约 30 秒</text>
+<text class="ts" x="24" y="184" dominant-baseline="middle">④ 一跳跳传遍全球</text>
+<rect class="b3" x="200" y="170" width="150" height="26" rx="5"/>
+<text class="ts" x="362" y="184" dominant-baseline="middle">每跳都有这个间隔，累积起来几分钟</text>
+<text class="ta" x="380" y="220" text-anchor="middle">最大的一段是第一步，而它可以靠 BFD 压到毫秒级</text>
+<rect class="bg" x="40" y="234" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="251" text-anchor="middle" dominant-baseline="middle">那些间隔是为了抑制震荡，收敛慢换来的是全网稳定</text>
+</svg>
+<figcaption>图 3：互联网级的路由协议，宁可慢也不能抖</figcaption>
+</figure>
+
+**为什么不能快？** 因为 BGP 管的是全球几十万条路由。如果每次链路抖动都立刻传播，一条不稳定的线路能让全网路由器持续重算——这叫路由震荡，历史上真的让互联网局部瘫痪过。
+
+所以 BGP 有一整套抑制机制：最小通告间隔、路由衰减（flap damping，反复变化的路由会被临时忽略）、以及上面那个很长的保活超时。
+
+**但「发现得慢」这一段是可以单独加速的**：
+
+```text
+BFD（双向转发检测）：毫秒级心跳，专门用来快速发现链路故障
+配置之后，BGP 不再等 180 秒，BFD 一报故障就立刻切
+→ 第一段从 180 秒压到几十毫秒
+```
+
+**这是个很漂亮的分工**：用一个轻量协议专门负责「快速发现」，让 BGP 专心做「稳定选路」。两件事的最优参数本来就不同，拆开各自优化。
+
+GR（优雅重启）解决的是另一个场景：
+
+```text
+路由器软件重启（比如升级），控制面断了但转发面还在工作
+不做处理：邻居发现 BGP 断了，撤销所有路由，流量中断
+做了 GR： 邻居保留路由一段时间，等它重启回来
+→ 控制面重启对数据面透明
+```
+
+**前提是转发面真的还能转发**——这要求设备的控制面和转发面是分离的。所以 GR 在硬件路由器上有效，在软件路由（整个进程重启）上就没意义了。
+''')
 )
 
 write(
  'network/ospf','深入',['OSPF','IGP','链路状态','区域','LSA'],
- 'OSPF 的链路状态思想：邻居建立、LSA 泛洪、SPF 计算与区域划分，理解为什么Area 0 是骨干。',
+ 'OSPF 的链路状态思想：邻居建立、LSA 泛洪、SPF 计算与区域划分，理解为什么 Area 0 是骨干。',
  'OSPF 与链路状态路由',
  ['OSPF 让每台路由器掌握整个区域的链路状态，再本地运行 SPF 算出最短路径。',
   '邻居建立要经历 Down → Init → 2-Way → ExStart → Exchange → Loading → Full。',
@@ -240,29 +313,102 @@ write(
    '作为骨干区域，负责在多个非骨干区域之间传递路由。'),
   ('OSPF cost 如何决定？',
    '默认由参考带宽除以接口带宽得出，也可手工设置；相同 cost 的路径可形成 ECMP。')],
- example=('查看邻居与路由', '''```bash
-# Cisco 风格
-show ip ospf neighbor
-show ip route ospf
+ example=('查看邻居与路由', r'''
+OSPF 排障的第一步永远是看邻居状态：
 
-# FRR / Linux
+```bash
+# 以 FRRouting 为例
 vtysh -c 'show ip ospf neighbor'
-vtysh -c 'show ip route ospf'
 ```
 
-邻居状态长期不是 Full 时，先查 Hello 参数、MTU、区域号与认证。'''),
- advanced=('LSA 数量与网络稳定性', '''频繁 flap 的接口会产生大量 LSA，导致整个区域 SPF 重算，CPU 升高。
+```text
+Neighbor ID  Pri State    Dead Time Address      Interface
+10.0.0.2     1   Full/DR  00:00:35  10.1.1.2     eth0
+10.0.0.3     1   2-Way/DROther 00:00:33 10.1.1.3  eth0
+10.0.0.4     1   ExStart  00:00:30  10.1.2.2     eth1
+```
 
-缓解手段：
+**状态卡在哪一步，直接对应一类问题：**
 
-- 接口 flap damping；
-- 合理划分区域，限制 LSA 泛洪范围；
-- 使用 Stub 区域减少外部 LSA；
-- 监控 LSA 数量与 SPF 次数，而不是只看邻居状态。''')
+| 状态 | 含义 | 卡住的原因 |
+| --- | --- | --- |
+| Down / Init | 收不到对方的 Hello，或对方收不到我的 | 链路、ACL、组播被挡 |
+| **2-Way** | **正常状态**（非 DR/BDR 之间就停在这） | 不是问题 |
+| ExStart | 在协商主从，卡住通常是 **MTU 不一致** | 两端 MTU 不同 |
+| Loading | 在同步数据库 | LSA 太多或链路差 |
+| Full | 完全邻接 | 正常 |
+
+**第二行最容易误判**：广播网络上，只有 DR 和 BDR 会和所有人建立 Full，其他路由器之间停在 2-Way 是**正常的**。看到 2-Way 就以为出问题，是很常见的误诊。
+
+**第三行是 OSPF 最经典的坑。** 一端 MTU 1500、一端 1400，Hello 包很小能通过，但数据库描述包（DD）大，发过去对方收不到，于是卡在 ExStart 来回重试。
+
+```bash
+# 确认两端 MTU
+ip link show eth1 | grep mtu
+# 实在改不了就让 OSPF 忽略 MTU 检查（治标）
+vtysh -c 'conf t' -c 'interface eth1' -c 'ip ospf mtu-ignore'
+```
+
+查路由和数据库：
+
+```bash
+vtysh -c 'show ip route ospf'          # 最终选出来的路由
+vtysh -c 'show ip ospf database'       # 完整的链路状态数据库
+```
+
+**同一个区域内所有路由器的数据库必须完全一致**，不一致就说明同步出了问题——这是 OSPF 和 BGP 最根本的区别：**它要求全局视图一致，而 BGP 只传递「我能到哪」。**
+'''),
+ advanced=('LSA 数量与网络稳定性', r'''
+OSPF 的区域划分，本质是在控制「一次变化要惊动多少人」：
+
+<figure class="fig">
+<svg viewBox="0 0 760 272" class="dg" role="img" aria-label="图 3：单区域与多区域下一次链路变化影响的范围">
+<text class="th" x="380" y="28" text-anchor="middle">一条链路抖动，要让多少台路由器重算</text>
+<rect class="bg" x="30" y="52" width="330" height="140" rx="10"/>
+<text class="th" x="195" y="74" text-anchor="middle">单区域，100 台路由器</text>
+<text class="ts" x="195" y="104" text-anchor="middle">任何一条链路变化</text>
+<text class="ts" x="195" y="128" text-anchor="middle">LSA 泛洪到全部 100 台</text>
+<text class="ts" x="195" y="152" text-anchor="middle">100 台同时跑最短路径算法</text>
+<text class="ta" x="195" y="178" text-anchor="middle">规模越大越不稳</text>
+<rect class="bg" x="400" y="52" width="330" height="140" rx="10"/>
+<text class="th" x="565" y="74" text-anchor="middle">划成 5 个区域</text>
+<text class="ts" x="565" y="104" text-anchor="middle">区域内变化只在本区域泛洪</text>
+<text class="ts" x="565" y="128" text-anchor="middle">只有 20 台重算</text>
+<text class="ts" x="565" y="152" text-anchor="middle">跨区域只传汇总路由</text>
+<text class="ta" x="565" y="178" text-anchor="middle">影响面缩到五分之一</text>
+<text class="ta" x="380" y="216" text-anchor="middle">代价是跨区域看不到详细拓扑，只能按汇总路由走</text>
+<rect class="bg" x="40" y="230" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="247" text-anchor="middle" dominant-baseline="middle">所以区域边界要划在「拓扑相对稳定、地址能聚合」的地方</text>
+</svg>
+<figcaption>图 3：区域划分是故障域隔离，不是为了好看</figcaption>
+</figure>
+
+**经验数字：单区域超过 50 到 100 台路由器就该考虑划分。** 具体阈值取决于链路稳定性和设备性能，但超过之后的症状很一致：
+
+```text
+CPU 周期性飙高         每次 LSA 泛洪都要重算
+收敛变慢               数据库大，同步时间长
+一条烂链路影响全网     它的抖动会不停触发全局重算
+```
+
+划分时的两条规则：
+
+- **骨干区域（Area 0）必须存在，且所有其他区域都要直连它。** 这不是惯例，是协议要求——区域间路由必须经过骨干，否则可能形成环路。不能直连时要用虚链路，而虚链路是个应急手段，不该成为常态设计。
+- **地址要能按区域聚合。** 这又回到前面「路由聚合的两个条件」：每个区域分一个连续且对齐的地址块，区域边界路由器才能把几十条明细聚合成一条通告出去。**地址规划没做好，划了区域也聚合不了，收益打对折。**
+
+**和 BGP 对比着看更清楚：**
+
+```text
+OSPF  区域内全局一致视图，收敛快，但规模受限
+BGP   只传「我能到哪」，不要求一致视图，能撑全球规模但收敛慢
+```
+
+**这是「要不要维护全局一致状态」这个取舍在路由协议上的体现**——和分布式系统里的同类问题是一回事。
+''')
 )
 
 write(
- 'network/anycast','深入',['Anycast','CDN','BGP','DNS调度','就近接入'],
+ 'network/anycast','深入',['Anycast','CDN','BGP','DNS 调度','就近接入'],
  'Anycast 与 CDN：同一个 IP 在多个位置宣告，BGP 如何把用户带到最近节点，以及故障切换的真实过程。',
  'Anycast、CDN 与 DNS 调度',
  ['Anycast 是「同一 IP 前缀在多个位置同时宣告」，网络层自动选择近的路径。',
@@ -313,20 +459,95 @@ write(
    '路由变化可能让同一连接的包被送到不同节点，导致连接中断。'),
   ('CDN 为什么组合使用多种调度？',
    'DNS 做粗粒度地域调度，Anycast 做就近接入，应用层再按缓存和负载决策，兼顾精度与可用性。')],
- example=('观察Anycast路径', '''```bash
-dig +short one.one.one.one
-traceroute 1.1.1.1
-mtr --report 1.1.1.1
+ example=('观察 Anycast 路径', r'''
+同一个 IP 在全球多地宣告，不同位置访问会落到不同节点：
+
+```bash
+# 从本地看走到哪
+mtr -r -c 10 1.1.1.1 | tail -3
+
+# 很多 Anycast 服务提供自报位置的接口
+curl -s https://1.1.1.1/cdn-cgi/trace | grep -E 'colo|loc'
+# colo=HKG      ← 落在香港节点
 ```
 
-从不同地区执行，最后几跳会进入不同的边缘节点，但目的 IP 相同。'''),
- advanced=('BGP 撤销与收敛时间', '''Anycast 故障切换速度取决于：
+**换一个地方测，结果完全不同：**
 
-- 健康检查检测时间；
-- BGP WITHDRAW 传播时间；
-- 上游路由重新收敛时间。
+```bash
+# 借助公共探测点，从不同地区看同一个 IP
+dig @1.1.1.1 +short id.server ch txt      # 有些服务直接返回节点标识
+```
 
-实际通常是秒级到十几秒，不是瞬时。对超低中断要求的服务，还需要连接迁移（QUIC Connection ID、边缘状态同步）配合。''')
+Anycast 的关键性质是**它不保证任何东西**：
+
+| 性质 | 实际情况 |
+| --- | --- |
+| 会落到地理最近的节点吗 | **不一定**，落到 BGP 路径最短的，而 BGP 不懂地理 |
+| 同一客户端总落同一节点吗 | **不一定**，路由一变就换 |
+| 一条 TCP 连接中途会换节点吗 | **可能会**，如果路由在连接期间变了 |
+
+**第三行是 Anycast 最大的限制。** 路由切换时，正在进行的 TCP 连接会突然被发到另一个节点，而那个节点上没有这条连接的状态——直接 RST。
+
+所以 Anycast 的典型用法是有条件的：
+
+```text
+很适合：DNS（UDP、单次请求、无状态）
+适合：  HTTP 短连接、CDN 边缘（连接断了重连代价小）
+不适合：长连接、有状态会话、大文件下载
+```
+
+**要用在 TCP 上，通常配一个「落地后切换到单播 IP」的设计**：Anycast 只负责把用户引导到最近的入口，真正的长连接建在那个入口的单播地址上。这样路由抖动最多影响新连接的引导，不会打断已有连接。
+'''),
+ advanced=('BGP 撤销与收敛时间', r'''
+Anycast 的故障转移靠撤销 BGP 宣告，而这个过程有个不短的窗口：
+
+<figure class="fig">
+<svg viewBox="0 0 760 272" class="dg" role="img" aria-label="图 3：Anycast 节点故障后流量切走所经历的各段时间">
+<text class="th" x="380" y="28" text-anchor="middle">节点挂了，流量多久才不再发过来</text>
+<text class="ts" x="24" y="76" dominant-baseline="middle">① 健康检查发现</text>
+<rect class="b1" x="200" y="62" width="60" height="26" rx="5"/>
+<text class="ts" x="272" y="76" dominant-baseline="middle">几秒，本地检查可以很快</text>
+<text class="ts" x="24" y="112" dominant-baseline="middle">② 撤销 BGP 宣告</text>
+<rect class="b2" x="200" y="98" width="25" height="26" rx="5"/>
+<text class="ts" x="237" y="112" dominant-baseline="middle">立即</text>
+<text class="ts" x="24" y="148" dominant-baseline="middle">③ 撤销传遍上游</text>
+<rect class="b4" x="200" y="134" width="420" height="26" rx="5"/>
+<text class="ts" x="632" y="148" dominant-baseline="middle">几十秒到几分钟</text>
+<text class="ts" x="24" y="184" dominant-baseline="middle">④ 这期间的流量</text>
+<rect class="b4" x="200" y="170" width="420" height="26" rx="5"/>
+<text class="ts" x="632" y="184" dominant-baseline="middle">全部进黑洞</text>
+<text class="ta" x="380" y="220" text-anchor="middle">第三段不受你控制，取决于上游各级路由器的通告节奏</text>
+<rect class="bg" x="40" y="234" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="251" text-anchor="middle" dominant-baseline="middle">所以要做的不是「加快撤销」，是「让节点不要整个挂掉」</text>
+</svg>
+<figcaption>图 3：撤销很快，传播很慢——而黑洞发生在传播这段</figcaption>
+</figure>
+
+**「让节点不要整个挂掉」具体怎么做？** 三条，都是在避免触发撤销：
+
+```text
+一、节点内部多实例冗余
+    一台服务器挂了，节点仍然健康，不撤销宣告
+二、优雅降级而不是下线
+    后端挂了就返回缓存内容或静态页，也比撤销宣告好
+三、计划内维护提前撤销
+    先撤销，等几分钟流量自然走空，再动手维护
+```
+
+**第三条是运维上最有价值的一条**：计划内的操作完全可以避开那个黑洞窗口，而很多团队直接「停服务再说」，白白制造了几分钟的不可用。
+
+反过来，**也有需要快速撤销的场景**——节点被 DDoS 打瘫时，撤销宣告能把流量引到其他节点，相当于一个自动的流量调度。这时候那几分钟的传播时间反而显得太慢了。
+
+**这两个需求是矛盾的，所以现实中的做法是分层：**
+
+```text
+Anycast 层   只做粗粒度的区域引导，变化很少
+DNS 层       做中等粒度的调度，分钟级可调
+应用层       做细粒度的故障转移，秒级甚至更快
+```
+
+每一层的调整频率和它的收敛速度匹配——**这和前面「DNS 不适合做秒级故障转移」是同一条原则：不要让一个慢机制去承担快需求。**
+''')
 )
 
 write(
@@ -382,21 +603,87 @@ write(
    '不能。隧道加密只保护传输；访问控制、终端与分支安全仍需独立设计。'),
   ('链路切换为什么要加滞后？',
    '避免探测抖动导致应用路径频繁切换，造成会话中断与体验波动。')],
- example=('策略示例', '''```text
-应用=语音      → 首选 MPLS，丢包>1% 或延迟>150ms 切 Internet
-应用=视频会议  → 低延迟链路优先，允许双链路并发
-应用=备份      → 仅 Internet，低优先级
-所有流量      → 隧道加密，集中日志
-```'''),
- advanced=('SASE 与网络边界重构', '''SD-WAN 常与 SAFE/SASE 一起讨论：把网络与安全能力（SWG、CASB、ZTNA）放在云端边缘。
+ example=('策略示例', r'''
+SD-WAN 的核心是**按应用选路**，而不是只按目的地址：
 
-这意味着：
+```text
+策略一  视频会议      → 走延迟最低的链路，丢包超过 1% 就切
+策略二  文件同步      → 走带宽最大的链路，延迟无所谓
+策略三  访问总部 ERP  → 必须走 MPLS 专线
+策略四  其他上网流量  → 走本地宽带直接出去
+```
 
-- 分支不再把流量全部回传总部；
-- 身份与设备状态成为访问决策的核心；
-- 网络团队与安全团队的职责边界重新划分。
+第四条是 SD-WAN 最常见的收益来源——**本地直接上网（local breakout）**：
 
-理解 SD-WAN 是理解现代分支网络演化的第一步。''')
+```text
+传统做法：分支的所有流量都回总部，再统一出公网
+          访问一个公有云服务：分支 → 总部（绕 30 ms）→ 云
+新做法：  非内网流量在分支直接出去
+          分支 → 云（5 ms）
+```
+
+**省下的不只是延迟，还有专线带宽。** 一个 100 人的分支，视频会议和云办公占了七成流量，全回总部意味着专线要按这个量买。
+
+链路质量的度量是持续做的：
+
+```text
+每条链路上跑探测，每秒若干个包
+测三个指标：延迟、抖动、丢包
+按策略定义的阈值实时切换
+```
+
+**切换的粒度是「会话」还是「包」，差别很大：**
+
+| 粒度 | 做法 | 问题 |
+| --- | --- | --- |
+| 按会话 | 新会话走新链路，老会话不动 | 切换慢，但不会乱序 |
+| 按包 | 逐包选最优链路 | 切换快，但会乱序，TCP 性能反而下降 |
+
+**多数实现选按会话**，并对特别重要的流量（如视频）做**双发**：同一份数据在两条链路上各发一份，接收端去重。代价是带宽翻倍，换来的是丢包几乎为零——**这在实时音视频上是划算的，在文件传输上就不是。**
+'''),
+ advanced=('SASE 与网络边界重构', r'''
+SD-WAN 解决了「分支怎么连」，但它假设用户在分支里：
+
+<figure class="fig">
+<svg viewBox="0 0 760 282" class="dg" role="img" aria-label="图 3：从以数据中心为中心到以用户为中心的网络结构变化">
+<text class="th" x="380" y="28" text-anchor="middle">安全能力放在哪，跟着用户在哪走</text>
+<rect class="bg" x="30" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="195" y="74" text-anchor="middle">以数据中心为中心</text>
+<text class="ts" x="195" y="104" text-anchor="middle">所有流量回总部过安全设备</text>
+<text class="ts" x="195" y="128" text-anchor="middle">远程用户要先拨 VPN 回来</text>
+<text class="ts" x="195" y="152" text-anchor="middle">访问云服务要绕一大圈</text>
+<text class="ta" x="195" y="180" text-anchor="middle">用户和资源都不在那里了</text>
+<rect class="bg" x="400" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="565" y="74" text-anchor="middle">以用户为中心</text>
+<text class="ts" x="565" y="104" text-anchor="middle">安全能力做成就近的云服务</text>
+<text class="ts" x="565" y="128" text-anchor="middle">用户就近接入最近的节点</text>
+<text class="ts" x="565" y="152" text-anchor="middle">在那里做身份验证与策略检查</text>
+<text class="ta" x="565" y="180" text-anchor="middle">不用绕回总部</text>
+<text class="ta" x="380" y="226" text-anchor="middle">推动这个变化的是「用户在家、应用在云」这个事实</text>
+<rect class="bg" x="40" y="240" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="257" text-anchor="middle" dominant-baseline="middle">总部既不是用户所在地，也不是资源所在地，再当枢纽就不合理</text>
+</svg>
+<figcaption>图 3：网络结构跟着「用户和资源在哪」走，这一直是条规律</figcaption>
+</figure>
+
+把这条规律放在更长的时间线上看，结构变过三次：
+
+```text
+一、所有东西都在总部     → 网络以总部为中心，合理
+二、分支增多、应用上云   → SD-WAN，让分支能就近出网
+三、用户也分散了        → 安全能力也要分散，变成就近的云服务
+```
+
+**每一次变化的驱动都是同一个问题：枢纽和实际流量走向对不上。**
+
+落地时的几个现实约束：
+
+- **延迟。** 就近节点的覆盖密度决定体验。节点少的话，「就近」可能还是几百公里外，不见得比回总部快。
+- **可见性。** 流量不回总部了，原来部署在总部的审计和日志就看不到。这部分能力必须跟着挪到云侧，否则是在用可观测性换延迟。
+- **合规。** 某些数据不能出境或不能离开特定区域，这会直接限制「就近」的范围——**有时候绕回总部不是技术选择，是法规要求**。
+
+**最后一条也提醒了一件事**：这类架构演进的阻力通常不在技术，在合规和组织。技术上把安全能力挪到云端不难，难的是说服安全团队接受「检查点不在我们机房里」。
+''')
 )
 
 print('extra network done')

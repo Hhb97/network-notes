@@ -103,20 +103,49 @@ BGP 路由表条目包含：NLRI（前缀）与路径属性（AS_PATH、NEXT_HOP
 
 ## 例子：一条策略示例
 
+BGP 选路有一套固定的优先级顺序，背下来就不会猜：
+
 ```text
-route-map SET_LOCAL_PREF permit 10
-  match community 100
-  set local-preference 200
-!
-router bgp 65001
-  neighbor 203.0.113.1 route-map SET_LOCAL_PREF in
+1. 权重 Weight          思科私有，只在本路由器内有效，越大越好
+2. 本地优先级 LOCAL_PREF  AS 内部传递，越大越好 —— 控制出流量
+3. 本地始发的路由        自己宣告的优先
+4. AS_PATH 长度         越短越好
+5. 起源类型             IGP < EGP < Incomplete
+6. MED                  越小越好 —— 建议别人怎么进来
+7. eBGP 优于 iBGP
+8. 到下一跳的 IGP 度量   越小越好
 ```
 
-给带有 Community 100 的路由提高本地优先级，使其成为首选出口。
+**第 2 条和第 6 条最常用，而且方向相反：**
+
+```text
+LOCAL_PREF  我说了算，决定「我的流量从哪出去」
+MED         建议对方，决定「对方的流量从哪进来」
+            但对方可以无视它，所以只是建议
+```
+
+一个双出口的典型配置：
+
+```text
+主线路：进来的路由打 LOCAL_PREF 200
+备线路：进来的路由打 LOCAL_PREF 100
+→ 出流量全部走主线路，主线路断了自动切备用
+```
+
+想控制入流量就麻烦得多：
+
+```text
+手段一：对备线路宣告时把 AS_PATH 做长（AS-PATH prepending）
+        自己的 AS 号重复三次，让别人觉得这条路远
+手段二：设 MED，但只对直连的同一个邻居 AS 有效
+手段三：宣告更具体的前缀（/24 比 /23 优先）—— 最有效也最招人烦
+```
+
+**「控制入流量比出流量难得多」是 BGP 的基本事实**，因为路由怎么选最终是对方决定的。手段一和手段三都属于「影响」而不是「控制」，对方完全可以用 LOCAL_PREF 覆盖掉你的所有努力。
 
 ## 深化：多线接入不是双活
 
-- 两条运营商线路若没有策略与health check，故障切换可能依赖 BGP 收敛，耗时分钟级。
+- 两条运营商线路若没有策略与 health check，故障切换可能依赖 BGP 收敛，耗时分钟级。
 - 出口流量可用 Local Preference 控制，入口流量要靠 MED/Prepend/Anycast。
 - 监控邻居状态与路由数量突变，比只看接口 up/down 更有效。
 
@@ -125,14 +154,54 @@ router bgp 65001
 
 ## 进阶：BGP 收敛与 GR
 
-BGP 故障收敛可能很慢，因为要撤销并重新计算大量前缀。缓解手段：
+BGP 的收敛慢是设计出来的，不是缺陷：
 
-- BFD 快速检测链路故障，避免等待 BGP hold timer；
-- Graceful Restart 在控制面重启时保留转发；
-- Add-Path 与多路广告提升路径多样性；
-- 路由反射器分层减少 iBGP 全互联规模。
+<figure class="fig">
+<svg viewBox="0 0 760 276" class="dg" role="img" aria-label="图 3：BGP 收敛过程中各段耗时">
+<text class="th" x="380" y="28" text-anchor="middle">一条路由撤销，传遍全网要多久</text>
+<text class="ts" x="24" y="76" dominant-baseline="middle">① 发现邻居挂了</text>
+<rect class="b4" x="200" y="62" width="300" height="26" rx="5"/>
+<text class="ts" x="512" y="76" dominant-baseline="middle">保活超时默认 180 秒</text>
+<text class="ts" x="24" y="112" dominant-baseline="middle">② 本地重新选路</text>
+<rect class="b2" x="200" y="98" width="20" height="26" rx="5"/>
+<text class="ts" x="232" y="112" dominant-baseline="middle">很快</text>
+<text class="ts" x="24" y="148" dominant-baseline="middle">③ 向邻居通告变化</text>
+<rect class="b3" x="200" y="134" width="60" height="26" rx="5"/>
+<text class="ts" x="272" y="148" dominant-baseline="middle">受最小通告间隔限制，约 30 秒</text>
+<text class="ts" x="24" y="184" dominant-baseline="middle">④ 一跳跳传遍全球</text>
+<rect class="b3" x="200" y="170" width="150" height="26" rx="5"/>
+<text class="ts" x="362" y="184" dominant-baseline="middle">每跳都有这个间隔，累积起来几分钟</text>
+<text class="ta" x="380" y="220" text-anchor="middle">最大的一段是第一步，而它可以靠 BFD 压到毫秒级</text>
+<rect class="bg" x="40" y="234" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="251" text-anchor="middle" dominant-baseline="middle">那些间隔是为了抑制震荡，收敛慢换来的是全网稳定</text>
+</svg>
+<figcaption>图 3：互联网级的路由协议，宁可慢也不能抖</figcaption>
+</figure>
 
-设计时要权衡收敛速度与路由表规模。
+**为什么不能快？** 因为 BGP 管的是全球几十万条路由。如果每次链路抖动都立刻传播，一条不稳定的线路能让全网路由器持续重算——这叫路由震荡，历史上真的让互联网局部瘫痪过。
+
+所以 BGP 有一整套抑制机制：最小通告间隔、路由衰减（flap damping，反复变化的路由会被临时忽略）、以及上面那个很长的保活超时。
+
+**但「发现得慢」这一段是可以单独加速的**：
+
+```text
+BFD（双向转发检测）：毫秒级心跳，专门用来快速发现链路故障
+配置之后，BGP 不再等 180 秒，BFD 一报故障就立刻切
+→ 第一段从 180 秒压到几十毫秒
+```
+
+**这是个很漂亮的分工**：用一个轻量协议专门负责「快速发现」，让 BGP 专心做「稳定选路」。两件事的最优参数本来就不同，拆开各自优化。
+
+GR（优雅重启）解决的是另一个场景：
+
+```text
+路由器软件重启（比如升级），控制面断了但转发面还在工作
+不做处理：邻居发现 BGP 断了，撤销所有路由，流量中断
+做了 GR： 邻居保留路由一段时间，等它重启回来
+→ 控制面重启对数据面透明
+```
+
+**前提是转发面真的还能转发**——这要求设备的控制面和转发面是分离的。所以 GR 在硬件路由器上有效，在软件路由（整个进程重启）上就没意义了。
 
 ## 常见坑
 

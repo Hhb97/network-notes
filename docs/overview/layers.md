@@ -109,12 +109,32 @@ summary: 用一次 HTTP 请求串起分层模型：数据怎样被逐层封装�
 
 ## 例子：HTTP 请求的分层字段
 
+一次 HTTP 请求在网线上的样子，从外到里剥开：
+
 ```text
-HTTP:  GET /index.html HTTP/1.1
-TCP:   src port 51234, dst port 443, seq, ack, flags
-IP:    src 192.168.1.10, dst 93.184.216.34, TTL 64
-Ethernet: src MAC aa:bb:..., dst MAC 网关 MAC, Type 0x0800
+以太网帧头      14 字节   目的 MAC、源 MAC、类型
+IP 头           20 字节   源 IP、目的 IP、TTL、协议号
+TCP 头          20 字节   源端口、目的端口、序号、确认号、窗口
+                        （带时间戳等选项时是 32 字节）
+HTTP 请求       约 400 字节  请求行 + 一堆头部
+以太网帧尾       4 字节   FCS 校验
 ```
+
+**算一下开销占比，结论很不一样：**
+
+| 载荷大小 | 协议开销 | 开销占比 |
+| --- | --- | --- |
+| 一个 API 响应 100 字节 | 58 字节 | **37%** |
+| 一个 HTTP 请求 400 字节 | 58 字节 | 13% |
+| 一个满 MTU 的数据段 1460 字节 | 58 字节 | **4%** |
+
+**小包是最亏的。** 加上以太网的前导码和帧间隙（20 字节），一个 100 字节载荷的包在线上要占 178 字节——**真正有用的只有 56%**。
+
+这解释了几件常见的事：
+
+- **为什么 API 要合并请求。** 十个 100 字节的请求是 1780 字节线上流量，合并成一个 1000 字节的批量请求只要 1078 字节，省了四成。
+- **为什么高性能场景在意 PPS 而不只是带宽。** 一张万兆网卡跑满 1460 字节大包只要 81 万 PPS，跑满 64 字节小包要 1488 万 PPS——**后者是前者的 18 倍，而带宽是一样的**。CPU 是按包处理的，所以小包场景先撞到的是 PPS 上限。
+- **为什么巨型帧（jumbo frame）在数据中心有用。** MTU 从 1500 提到 9000，同样的数据开销从 4% 降到 0.6%，而且包数降到六分之一。
 
 ## 深化：不要死记层数
 
@@ -127,13 +147,40 @@ Ethernet: src MAC aa:bb:..., dst MAC 网关 MAC, Type 0x0800
 
 ## 进阶：跨层耦合的现实
 
-严格分层在现实中并不总是成立：
+「每层独立」这个假设，在性能问题上几乎总是不成立：
 
-- TLS 位于 TCP 与应用之间，但会改变记录大小与时序；
-- ECN 是 IP 层标记，却由 TCP 拥塞控制响应；
-- NAT 改写了传输层端口与网络层地址。
+<figure class="fig">
+<svg viewBox="0 0 760 272" class="dg" role="img" aria-label="图 3：协议开销占比随载荷大小急剧变化">
+<text class="th" x="380" y="28" text-anchor="middle">同样 58 字节的头，占比差九倍</text>
+<text class="ts" x="24" y="76" dominant-baseline="middle">载荷 100 字节</text>
+<rect class="b4" x="190" y="62" width="180" height="28" rx="5"/>
+<rect class="b2" x="370" y="62" width="104" height="28" rx="5"/>
+<text class="ts" x="490" y="76" dominant-baseline="middle">头部占 37%</text>
+<text class="ts" x="24" y="112" dominant-baseline="middle">载荷 400 字节</text>
+<rect class="b4" x="190" y="98" width="60" height="28" rx="5"/>
+<rect class="b2" x="250" y="98" width="413" height="28" rx="5"/>
+<text class="ts" x="678" y="112" dominant-baseline="middle">13%</text>
+<text class="ts" x="24" y="148" dominant-baseline="middle">载荷 1460 字节</text>
+<rect class="b4" x="190" y="134" width="19" height="28" rx="5"/>
+<rect class="b2" x="209" y="134" width="470" height="28" rx="5"/>
+<text class="ts" x="690" y="148" dominant-baseline="middle">4%</text>
+<text class="ta" x="380" y="186" text-anchor="middle">红色是协议头，绿色是真正有用的数据</text>
+<rect class="bg" x="40" y="200" width="680" height="56" rx="9"/>
+<text class="ts" x="380" y="218" text-anchor="middle" dominant-baseline="middle">万兆网卡跑满大包要 81 万 PPS，跑满 64 字节小包要 1488 万</text>
+<text class="ts" x="380" y="240" text-anchor="middle" dominant-baseline="middle">带宽一样，但 CPU 是按包算的，小包先撞上处理能力的墙</text>
+</svg>
+<figcaption>图 3：带宽没打满但「已经跑不动了」，多半是撞上了 PPS</figcaption>
+</figure>
 
-因此遇到复杂问题时，要结合多层信息看抓包，而不是只盯着某一层。
+跨层耦合的几个真实例子，每一个都让「换一层不影响别层」失效：
+
+**一、MTU 变了，上层要跟着改。** 走 VPN 隧道时 MTU 从 1500 降到 1400 左右，如果应用层仍按 1460 发，包会被分片或被丢（DF 位置了的话）。表现是「小请求正常，大请求超时」——**这是跨层问题里最经典的一种**。
+
+**二、TCP 的 Nagle 算法和应用的写模式打架。** 应用分两次写（先写头再写体），Nagle 会等第一个小包的 ACK 才发第二个，加上延迟确认就是 40 ms 的凭空延迟。解法要么开 `TCP_NODELAY`，要么应用层一次写完——**两层都能解决，但必须有一层动**。
+
+**三、加密改变了可观测性。** 全站 HTTPS 之后，中间设备看不到 HTTP 头，基于 URL 的缓存、路由、限流全部失效。这不是性能问题，是能力问题——**上层的一个决定，让下层的一整类功能消失了**。
+
+所以排查性能问题时，分层用来定位，但**不要假设问题只在一层**。「应用层慢」很可能是传输层窗口太小，而传输层窗口太小可能是因为链路层 MTU 不对。
 
 ## 常见坑
 

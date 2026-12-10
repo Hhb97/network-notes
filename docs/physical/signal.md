@@ -96,19 +96,40 @@ summary: 物理层 basics：数字信号如何变成线路上的电压或光信�
 
 ## 例子：算一个信道容量
 
-```text
-带宽 B = 3 kHz，信噪比 S/N = 30 dB = 1000
-
-C = 3000 × log2(1 + 1000) ≈ 3000 × 9.97 ≈ 29.9 kbps
-```
-
-若实际调制只支持 4 电平，奈奎斯特上限为：
+香农公式给的是**理论上限**：
 
 ```text
-C = 2 × 3000 × log2(4) = 12 kbps
+C = B × log2(1 + SNR)
 ```
 
-实际速率受限于两者中较小的一个。
+一条 20 MHz 带宽、信噪比 30 dB 的无线信道：
+
+```text
+30 dB → SNR = 10^(30/10) = 1000
+C = 20e6 × log2(1001)
+  = 20e6 × 9.97
+  ≈ 199 Mbps
+```
+
+**信噪比每降 10 dB，容量掉多少？**
+
+| 信噪比 | 线性值 | 容量 |
+| --- | --- | --- |
+| 30 dB | 1000 | 199 Mbps |
+| 20 dB | 100 | 133 Mbps |
+| 10 dB | 10 | 69 Mbps |
+| 0 dB | 1 | 20 Mbps |
+
+**不是线性的。** 从 30 掉到 20 只少三分之一，从 10 掉到 0 要少七成。这解释了无线网络的一个现象：**信号格数从满格掉到三格感觉不明显，从两格掉到一格就卡得厉害**。
+
+另一条实际推论：**加带宽比加功率划算**。容量对带宽是线性的，对信噪比只是对数的——
+
+```text
+带宽翻倍（20 → 40 MHz）      ：199 → 399 Mbps，翻倍
+发射功率翻倍（SNR +3 dB）     ：199 → 219 Mbps，只涨 10%
+```
+
+这就是 WiFi 每一代都在加信道带宽（20 → 40 → 80 → 160 MHz）而不是拼命加功率的原因——**后者受法规限制，而且收益是对数的**。
 
 ## 深化： copper 与光纤的差异
 
@@ -121,11 +142,37 @@ C = 2 × 3000 × log2(4) = 12 kbps
 
 ## 进阶：信道容量与编码增益
 
-现代通信通过纠错编码逼近香农极限：发送端加入冗余，接收端用算法恢复错误比特。
+实际速率永远达不到香农极限，差距在哪：
 
-- 编码率越高（冗余越少），有效速率越高，但抗噪能力越差；
-- Wi-Fi 和 4G/5G 会根据信道质量动态选择调制阶数与编码率；
-- 信号差时速率自动下降，这正是「满格信号但网速变慢」的原因之一。
+<figure class="fig">
+<svg viewBox="0 0 760 272" class="dg" role="img" aria-label="图 3：香农极限与实际可达速率之间的差距">
+<text class="th" x="380" y="28" text-anchor="middle">理论上限与实际速率之间，差着三块</text>
+<text class="ts" x="24" y="76" dominant-baseline="middle">香农极限</text>
+<rect class="b2" x="190" y="62" width="500" height="28" rx="5"/>
+<text class="ts" x="440" y="76" text-anchor="middle" dominant-baseline="middle">199 Mbps</text>
+<text class="ts" x="24" y="112" dominant-baseline="middle">减去编码冗余</text>
+<rect class="b3" x="190" y="98" width="400" height="28" rx="5"/>
+<text class="ts" x="390" y="112" text-anchor="middle" dominant-baseline="middle">约 159 Mbps，纠错码要占两成</text>
+<text class="ts" x="24" y="148" dominant-baseline="middle">减去协议开销</text>
+<rect class="b3" x="190" y="134" width="330" height="28" rx="5"/>
+<text class="ts" x="355" y="148" text-anchor="middle" dominant-baseline="middle">约 132 Mbps，帧头与确认帧</text>
+<text class="ts" x="24" y="184" dominant-baseline="middle">减去介质竞争</text>
+<rect class="b4" x="190" y="170" width="230" height="28" rx="5"/>
+<text class="ts" x="305" y="184" text-anchor="middle" dominant-baseline="middle">约 92 Mbps，多设备抢信道</text>
+<text class="ta" x="380" y="220" text-anchor="middle">标称 200 Mbps 的信道，实测跑到 90 多很正常</text>
+<rect class="bg" x="40" y="234" width="680" height="28" rx="9"/>
+<text class="ts" x="380" y="248" text-anchor="middle" dominant-baseline="middle">所以「实测只有标称的一半」通常不是故障，是这三块的累积</text>
+</svg>
+<figcaption>图 3：三块里只有第一块是物理定律，另外两块是工程选择</figcaption>
+</figure>
+
+**第一块的冗余不能省。** 纠错码（LDPC、Turbo 码）用两成的带宽换来接近香农极限的可靠性。不加的话，信噪比稍差一点误码率就会飙升，重传反而更亏——**这和前面校验码那一章「检错还是纠错取决于能不能重传」是同一个权衡**，而无线链路上重传很贵，所以选了纠错。
+
+**第二块和第三块是协议设计的结果。** 802.11 每发一帧要等确认、要退避、要留帧间隙；设备越多，退避等待越长。这是 CSMA/CA 的固有代价——它用「先听后发」换来了不需要中央协调，代价就是信道利用率。
+
+一个很实际的推论：**无线网络的实际吞吐随接入设备数快速下降**，而有线交换网络基本不会（每个端口独占带宽）。所以会议室里五十个人连同一个 AP 卡顿，不是 AP 性能不够，是信道只有一个、大家在排队。
+
+**这也是 WiFi 6 引入 OFDMA 的原因**：把一个信道切成多个子信道，让多个设备同时传小包，而不是轮流独占整个信道——**它优化的正是上图第三块**。
 
 ## 常见坑
 

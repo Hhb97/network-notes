@@ -1,6 +1,6 @@
 ---
 level: 进阶
-tags: [TCP重传, 流量控制, 拥塞控制, 滑动窗口, BBR]
+tags: [TCP 重传, 流量控制, 拥塞控制, 滑动窗口, BBR]
 summary: TCP 可靠传输机制：序号与确认、滑动窗口、快速重传、慢启动与拥塞避免，以及 Cubic/BBR 的差异。
 ---
 
@@ -113,14 +113,49 @@ TCP 保证字节流**有序**交付：一个包丢失，后续已经到达的数
 
 ## 例子：算一次发送窗口
 
-```text
-接收方通告 rwnd = 64 KB
-本端 cwnd = 32 KB
-MSS = 1460 B
+带宽时延积（BDP）决定了「要多大的窗口才能把管道填满」：
 
-发送窗口 = 32 KB → 最多约 22 个 MSS 在途未确认
-若 ACK 正常返回，窗口向右滑动，可继续发送
+```text
+BDP = 带宽 × RTT
 ```
+
+一条 100 Mbps、RTT 100 ms 的跨地域链路：
+
+```text
+BDP = 100e6 bit/s × 0.1 s = 10e6 bit = 1.25 MB
+```
+
+**如果窗口只有默认的 64 KB：**
+
+```text
+每个 RTT 最多发 64 KB
+吞吐 = 64 KB / 0.1 s = 640 KB/s = 5.1 Mbps
+只有链路带宽的 5%
+```
+
+**窗口不够，再宽的管子也用不上。** 这就是「专线 100 Mbps，实测只有 5 Mbps」的最常见原因——不是线路问题，是窗口太小。
+
+64 KB 这个数来自 TCP 头里窗口字段只有 16 位。解法是**窗口缩放选项**（RFC 1323），在握手时协商一个缩放因子：
+
+```bash
+# 确认开着（默认是开的）
+cat /proc/sys/net/ipv4/tcp_window_scaling      # 应为 1
+
+# 调大缓冲区上限，窗口才能涨上去
+net.core.rmem_max = 16777216
+net.ipv4.tcp_rmem = 4096 87380 16777216
+```
+
+几组常见链路的 BDP：
+
+| 链路 | 带宽 | RTT | BDP |
+| --- | --- | --- | --- |
+| 同机房 | 10 Gbps | 0.2 ms | 250 KB |
+| 同城 | 1 Gbps | 2 ms | 250 KB |
+| 跨国 | 100 Mbps | 200 ms | 2.5 MB |
+| 卫星 | 50 Mbps | 600 ms | 3.75 MB |
+
+**RTT 越大，需要的窗口越大。** 这也解释了为什么跨国传输特别容易「带宽上不去」——而且握手时协商的缩放因子一旦定了，这条连接就改不了了。
 
 ## 深化：重传不是越多越好
 
@@ -133,13 +168,45 @@ MSS = 1460 B
 
 ## 进阶：RTT 采样与重传超时
 
-RTO 基于平滑 RTT 与抖动计算（Jacobson 算法），不能简单设成固定值。
+RTO 定得不对，表现是两种完全相反的病：
 
-- RTT 采样受延迟 ACK 影响，时间戳选项能改善；
-- 重传报文的 RTT 样本不能与原始数据混算（Karn 算法）；
-- RTO 太小会造成虚假重传，太大则丢包恢复慢。
+<figure class="fig">
+<svg viewBox="0 0 760 272" class="dg" role="img" aria-label="图 3：重传超时设置过短或过长各自的后果">
+<text class="th" x="380" y="28" text-anchor="middle">重传超时两头都有坑</text>
+<rect class="b4" x="40" y="62" width="190" height="38" rx="8"/>
+<text class="ts" x="135" y="81" text-anchor="middle" dominant-baseline="middle">RTO 太短</text>
+<text class="ta" x="250" y="86">包还在路上就重传，白白浪费带宽</text>
+<rect class="b2" x="40" y="108" width="190" height="38" rx="8"/>
+<text class="ts" x="135" y="127" text-anchor="middle" dominant-baseline="middle">RTO 合适</text>
+<text class="ta" x="250" y="132">略大于 RTT 的波动上界</text>
+<rect class="b4" x="40" y="154" width="190" height="38" rx="8"/>
+<text class="ts" x="135" y="173" text-anchor="middle" dominant-baseline="middle">RTO 太长</text>
+<text class="ta" x="250" y="178">真丢包了还要干等，延迟飙升</text>
+<text class="ta" x="380" y="214" text-anchor="middle">所以 RTO 要跟着实测 RTT 走，还要带上它的波动幅度</text>
+<rect class="bg" x="40" y="228" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="245" text-anchor="middle" dominant-baseline="middle">公式是：平滑后的 RTT，加上四倍的 RTT 偏差</text>
+</svg>
+<figcaption>图 3：加上「偏差」这一项，是为了让抖动大的链路有更宽的容忍</figcaption>
+</figure>
 
-BBR 的变化在于：它主动测量带宽与最小 RTT，用模型而不是丢包来驱动发送速率。
+具体的计算（Jacobson 算法）：
+
+```text
+SRTT    = (1 - α) × SRTT + α × 新采样        α = 1/8
+RTTVAR  = (1 - β) × RTTVAR + β × |SRTT - 新采样|   β = 1/4
+RTO     = SRTT + 4 × RTTVAR
+```
+
+**第二行那个「偏差」项是关键。** 两条平均 RTT 都是 50 ms 的链路，一条很稳定（±2 ms），一条抖得厉害（±40 ms）：
+
+```text
+稳定链路  RTO = 50 + 4×2  =  58 ms
+抖动链路  RTO = 50 + 4×40 = 210 ms
+```
+
+抖动大的那条拿到更宽的容忍，不会因为一次正常的延迟波动就误判丢包。**只用平均值的话，抖动链路会不停地假重传**。
+
+还有一个容易踩的细节：**重传的包不能用来采样 RTT**。收到一个 ACK 时，分不清它确认的是原始包还是重传包（Karn 问题）。解法是重传的段不参与采样，而且每次超时重传后 RTO 直接翻倍（指数退避）——**这保证了在真正拥塞时，重传压力不会雪上加霜**。
 
 ## 常见坑
 

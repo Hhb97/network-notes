@@ -91,15 +91,54 @@ BDP = 12.5 MB/s × 0.05 s ≈ 0.625 MB
 
 ## 例子：验证 bufferbloat
 
-```bash
-# 终端 1：打满上行/下行
-iperf3 -c server -t 30
+一条命令就能看出有没有 bufferbloat：
 
-# 终端 2：同时看延迟
-ping -c 30 8.8.8.8
+```bash
+# 窗口 1：先测空载延迟
+ping -c 20 8.8.8.8
+# rtt min/avg/max = 12.1/12.4/13.0 ms
+
+# 窗口 2：打满上行
+iperf3 -c speedtest-server -t 60
+
+# 窗口 1：同时再测一次
+ping -c 20 8.8.8.8
+# rtt min/avg/max = 12.2/420.6/1180.3 ms      ← 涨了三十多倍
 ```
 
-若空闲 RTT 20 ms，负载期间升到 300 ms 以上，说明队列管理需要优化。
+**空载 12 ms，满载 420 ms——多出来的 400 ms 全是排队。**
+
+这个数算得出来：
+
+```text
+上行带宽 10 Mbps，设备缓冲区 500 KB
+排空整个缓冲 = 500 KB × 8 / 10e6 = 0.4 秒
+```
+
+**缓冲区越大，延迟越糟。** 这就是「bloat」这个词的由来——厂商为了「不丢包」把缓冲做得很大，结果换来了巨大的排队延迟。
+
+**为什么大缓冲是错的？** 因为 TCP 靠丢包判断拥塞：
+
+```text
+缓冲小 → 队列一满就丢包 → TCP 立刻降速 → 队列保持短 → 延迟低
+缓冲大 → 队列堆了几百 KB 也不丢 → TCP 以为还能发 → 继续加速
+        → 队列更长，延迟暴涨，直到终于丢包才降速
+```
+
+**大缓冲把「拥塞信号」延迟了，于是 TCP 一直在过量发送。**
+
+解法是主动队列管理：
+
+```bash
+# 查看当前排队规则
+tc qdisc show dev eth0
+# 换成 fq_codel（多数新内核已是默认）
+tc qdisc replace dev eth0 root fq_codel
+```
+
+`fq_codel` 做两件事：**公平排队**（每条流一个队列，大流量不会挤死小流量）和 **CoDel**（监控包在队列里待了多久，超过 5 ms 就开始丢，主动给 TCP 发信号）。
+
+**它丢包丢得更早，但整体延迟低得多**——这是个很反直觉但正确的取舍。
 
 ## 深化：数据中心里的 BDP
 
@@ -112,13 +151,56 @@ ping -c 30 8.8.8.8
 
 ## 进阶：队列管理与公平性
 
-单一 FIFO 队列会让大流挤占小流。fq_codel 等方案先按流分类，再对每流用 CoDel 控制延迟：
+队列算法要同时解决两个问题，而它们并不是一回事：
 
-- 短流（DNS、ACK）不会被长流拖住；
-- 延迟超阈值时主动丢包，促使发送方降速；
-- 对交互式业务体验提升明显。
+<figure class="fig">
+<svg viewBox="0 0 760 276" class="dg" role="img" aria-label="图 3：单队列与公平队列在混合流量下的延迟表现">
+<text class="th" x="380" y="28" text-anchor="middle">一条下载流，能不能卡住所有人</text>
+<rect class="bg" x="30" y="52" width="330" height="146" rx="10"/>
+<text class="th" x="195" y="74" text-anchor="middle">单队列先进先出</text>
+<text class="ts" x="195" y="104" text-anchor="middle">下载流塞了 300 个包进队列</text>
+<text class="ts" x="195" y="128" text-anchor="middle">一个交互请求排在它们后面</text>
+<text class="ts" x="195" y="152" text-anchor="middle">要等 300 个包发完才轮到</text>
+<text class="ta" x="195" y="178" text-anchor="middle">延迟几百毫秒</text>
+<rect class="bg" x="400" y="52" width="330" height="146" rx="10"/>
+<text class="th" x="565" y="74" text-anchor="middle">公平队列</text>
+<text class="ts" x="565" y="104" text-anchor="middle">每条流各有一个队列</text>
+<text class="ts" x="565" y="128" text-anchor="middle">调度器在各队列之间轮转</text>
+<text class="ts" x="565" y="152" text-anchor="middle">交互请求只等自己队列里的</text>
+<text class="ta" x="565" y="178" text-anchor="middle">延迟几毫秒</text>
+<text class="ta" x="380" y="222" text-anchor="middle">公平队列解决「谁挤谁」，CoDel 解决「队列该多长」</text>
+<rect class="bg" x="40" y="236" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="253" text-anchor="middle" dominant-baseline="middle">fq_codel 把两者合在一起，所以它成了默认选择</text>
+</svg>
+<figcaption>图 3：两个问题正交，只解决一个都不够</figcaption>
+</figure>
 
-这也是现代路由器默认启用 SQM/fq_codel 的原因。
+**两个问题是正交的，这一点很关键：**
+
+```text
+只做公平队列，不控队列长度
+  → 每条流都有自己的队列，但每个队列都排了几百个包
+  → 流之间公平了，但每条流的延迟都很糟
+
+只做 CoDel，不分队列
+  → 队列长度控制住了，延迟降下来
+  → 但下载流仍然和交互流挤在一个队列里，大流量照样影响小流量
+```
+
+所以 `fq_codel` 两件一起做，这也是它名字的由来。
+
+更新一些的 CAKE 在此基础上还加了：**整形**（可以设定一个略低于实际带宽的速率，把队列从运营商设备里拉回到自己可控的设备上）和**按主机公平**（不只按流公平，还按内网主机公平，防止一台机器开几百条连接抢光带宽）。
+
+**「略低于实际带宽」这一条很反直觉，但是整个家用网络优化的核心技巧**：
+
+```text
+实际上行 10 Mbps，整形设成 9.5 Mbps
+→ 瓶颈从运营商的大缓冲设备，挪到了自己的路由器上
+→ 现在队列在自己手里，可以用 fq_codel 管
+→ 牺牲 5% 带宽，换来延迟从几百毫秒降到十几毫秒
+```
+
+**这是一笔非常划算的交易**，而它成立的前提正是上一页那条：**缓冲区在谁手里，延迟就由谁决定。**
 
 ## 常见坑
 

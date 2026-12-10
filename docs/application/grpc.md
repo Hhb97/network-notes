@@ -23,7 +23,7 @@ summary: gRPC 的传输基础：HTTP/2 流与帧、Protobuf 序列化、截止�
 路径形如 `/package.Service/Method`，metadata 对应 HTTP/2 header。
 
 <figure class="fig">
-<svg viewBox="0 0 760 250" class="dg" role="img" aria-label="图 2：gRPC 的四种调用模式，都承载在 HTTP/2 的流上">
+<svg viewBox="0 0 760 250" class="dg" role="img" aria-label="图 1：gRPC 的四种调用模式，都承载在 HTTP/2 的流上">
 <text class="th" x="380" y="34" text-anchor="middle">四种调用模式，都跑在 HTTP/2 的流上</text>
 <rect class="b1" x="40" y="56" width="330" height="60" rx="9"/>
 <text class="tb" x="205" y="76" text-anchor="middle" dominant-baseline="middle">一元 Unary</text>
@@ -40,7 +40,7 @@ summary: gRPC 的传输基础：HTTP/2 流与帧、Protobuf 序列化、截止�
 <rect class="bg" x="40" y="200" width="680" height="34" rx="9"/>
 <text class="ts" x="380" y="217" text-anchor="middle" dominant-baseline="middle">每次调用占用一个 HTTP/2 流，所以并发不受 TCP 连接数限制</text>
 </svg>
-<figcaption>图 2：四种模式的差别只在"哪一侧可以发多条消息"</figcaption>
+<figcaption>图 1：四种模式的差别只在"哪一侧可以发多条消息"</figcaption>
 </figure>
 
 四种模式的差别只在「哪一侧可以发多条消息」。**每次调用占用一个 HTTP/2 流**，所以并发数不受 TCP 连接数限制——这正是 gRPC 不需要像 HTTP/1.1 那样开连接池的原因。
@@ -49,7 +49,7 @@ summary: gRPC 的传输基础：HTTP/2 流与帧、Protobuf 序列化、截止�
 > HTTP/2 的 `SETTINGS_MAX_CONCURRENT_STREAMS` 限制了同时活跃的流数（服务端常见 100～250）。高并发客户端仍需要多条连接，只是数量级比 HTTP/1.1 小得多。
 
 <figure class="fig">
-<svg viewBox="0 0 760 210" class="dg" role="img" aria-label="图 1：gRPC 调用映射为 HTTP/2 流，Deadline 贯穿两端">
+<svg viewBox="0 0 760 210" class="dg" role="img" aria-label="图 2：gRPC 调用映射为 HTTP/2 流，Deadline 贯穿两端">
 <text class="ts" x="380" y="24" text-anchor="middle">gRPC 依赖 HTTP/2，不只是 Protobuf</text>
 <rect class="b1" x="25" y="66" width="125" height="44" rx="9"/>
 <rect class="b2" x="175" y="66" width="125" height="44" rx="9"/>
@@ -73,7 +73,7 @@ summary: gRPC 的传输基础：HTTP/2 流与帧、Protobuf 序列化、截止�
 <rect class="bg" x="20" y="178" width="720" height="24" rx="7"/>
 <text class="ts" x="380" y="190" text-anchor="middle" dominant-baseline="middle">流级窗口 · 取消传播 · 幂等重试</text>
 </svg>
-<figcaption>图 1：gRPC 调用映射为 HTTP/2 流，Deadline 贯穿两端</figcaption>
+<figcaption>图 2：gRPC 调用映射为 HTTP/2 流，Deadline 贯穿两端</figcaption>
 </figure>
 
 ## 二、流控与背压
@@ -101,12 +101,49 @@ gRPC 的重试策略由 service config 定义。安全重试需要：
 
 ## 例子：查看 gRPC 调用链
 
-```bash
-grpcurl -plaintext -d '{"name":"world"}' localhost:50051 helloworld.Greeter/SayHello
+gRPC 跑在 HTTP/2 上，所以可以直接用 HTTP/2 的工具看：
 
-# 开启 Envoy gRPC 访问日志后可见：
-# duration=35ms status=OK method=/helloworld.Greeter/SayHello
+```bash
+# 列出服务（需要服务端开了反射）
+grpcurl -plaintext localhost:50051 list
+
+# 调一次，看完整的请求与响应
+grpcurl -plaintext -d '{"id":"1024"}' \
+  localhost:50051 order.OrderService/GetOrder
+
+# 抓包看 HTTP/2 帧（明文时）
+tcpdump -ni any port 50051 -X
 ```
+
+一次 gRPC 调用在 HTTP/2 上的样子：
+
+```text
+HEADERS 帧
+  :method POST
+  :path /order.OrderService/GetOrder
+  content-type application/grpc
+DATA 帧
+  [1 字节压缩标志][4 字节长度][protobuf 消息体]
+HEADERS 帧（trailer）
+  grpc-status: 0
+  grpc-message:
+```
+
+**三个和普通 HTTP 不一样的地方：**
+
+- **状态码在 trailer 里，不在 header 里。** HTTP 的 `:status` 永远是 200，真正的结果在最后那个 `grpc-status`。所以**只看 HTTP 状态码监控 gRPC，会把所有失败都统计成成功**——这是接入监控时最常见的错误。
+- **消息体是 protobuf，不可读。** 要看内容必须有 `.proto` 文件，或者开服务端反射让 `grpcurl` 自己拉。
+- **那 5 字节的前缀是 gRPC 自己加的分帧。** 因为 HTTP/2 的 DATA 帧边界和消息边界不一定对齐，需要显式长度。
+
+流式调用在抓包里也很好认：
+
+```text
+一元调用     一个请求 HEADERS + 一个 DATA + trailer
+服务端流式   一个请求，多个响应 DATA 帧，最后才 trailer
+双向流式     两个方向的 DATA 帧交错出现，连接长期保持
+```
+
+**最后一种在排查时最麻烦**，因为一条连接上可能同时有几十个流在跑——`-X` 抓出来是混在一起的，要靠 HTTP/2 的 Stream ID 才能分开。
 
 ## 深化：流式调用的状态管理
 
@@ -119,13 +156,57 @@ grpcurl -plaintext -d '{"name":"world"}' localhost:50051 helloworld.Greeter/SayH
 
 ## 进阶：负载与连接管理
 
-gRPC 客户端通常维护长连接与连接池，HTTP/2 多路复用让单连接承载大量并发流。
+gRPC 用长连接 + 多路复用，这让四层负载均衡失效：
 
-注意：
+<figure class="fig">
+<svg viewBox="0 0 760 282" class="dg" role="img" aria-label="图 3：四层负载均衡下 gRPC 长连接导致后端负载不均">
+<text class="th" x="380" y="28" text-anchor="middle">连接只建一次，之后请求再多也不换后端</text>
+<rect class="b1" x="30" y="66" width="140" height="40" rx="8"/>
+<text class="ts" x="100" y="86" text-anchor="middle" dominant-baseline="middle">客户端</text>
+<line class="l" x1="170" y1="86" x2="198" y2="86" marker-end="url(#arr)"/>
+<rect class="b3" x="200" y="66" width="160" height="40" rx="8"/>
+<text class="ts" x="280" y="86" text-anchor="middle" dominant-baseline="middle">四层负载均衡</text>
+<line class="la" x1="360" y1="86" x2="458" y2="76" marker-end="url(#arr-a)"/>
+<rect class="b4" x="460" y="56" width="140" height="40" rx="8"/>
+<text class="ts" x="530" y="76" text-anchor="middle" dominant-baseline="middle">后端 1</text>
+<text class="ta" x="660" y="76" text-anchor="middle">全部流量</text>
+<rect class="bg" x="460" y="106" width="140" height="36" rx="8"/>
+<text class="ts" x="530" y="124" text-anchor="middle" dominant-baseline="middle">后端 2</text>
+<text class="ts" x="650" y="124" text-anchor="middle">闲着</text>
+<rect class="bg" x="460" y="150" width="140" height="36" rx="8"/>
+<text class="ts" x="530" y="168" text-anchor="middle" dominant-baseline="middle">后端 3</text>
+<text class="ts" x="650" y="168" text-anchor="middle">闲着</text>
+<text class="ta" x="380" y="216" text-anchor="middle">四层只在建连时选一次后端，而这条连接可能跑一整天</text>
+<rect class="bg" x="40" y="230" width="680" height="44" rx="9"/>
+<text class="ts" x="380" y="248" text-anchor="middle" dominant-baseline="middle">HTTP/1.1 短连接时四层够用，因为每个请求都是一次新选择</text>
+<text class="ts" x="380" y="266" text-anchor="middle" dominant-baseline="middle">换成长连接多路复用，同一个机制就彻底失效了</text>
+</svg>
+<figcaption>图 3：问题不是负载均衡器坏了，是它的工作粒度和协议对不上了</figcaption>
+</figure>
 
-- 单个连接的流上限要与应用并发匹配；
-- 负载均衡若按连接分发，会导致流量倾斜，最好按请求或流感知；
-- 连接漂移时，长流会中断，需要客户端重连与续传策略。
+三种解法，复杂度递增：
+
+**一、七层负载均衡。** 代理理解 HTTP/2，按**请求**而不是按连接分发。Envoy、Nginx（配 `grpc_pass`）都能做。代价是代理要解析和重组 HTTP/2 帧，CPU 开销明显，而且多一跳延迟。
+
+**二、客户端负载均衡。** 客户端自己拿到后端列表（通过服务发现），和每个后端各建一条连接，自己按轮询或最少请求数挑。gRPC 官方的 `round_robin` 策略就是这个。
+
+```text
+优点：没有中间代理，延迟最低
+缺点：客户端要能拿到后端列表，要处理后端上下线
+      每个客户端都和所有后端建连，连接数是 M × N
+```
+
+**三、服务网格。** 本质是第二种的变体——把客户端负载均衡挪到 sidecar 里，应用无感知。
+
+**还有一个常被忽略的兜底：连接最大存活时间。**
+
+```text
+服务端设置 MAX_CONNECTION_AGE，比如 30 分钟
+到期后发 GOAWAY，客户端平滑重连
+→ 每隔 30 分钟，负载就重新分布一次
+```
+
+**这一条很便宜，而且对扩容特别有用**：新加的后端不用等客户端重启，半小时内自然会分到流量。不配的话，扩容出来的实例可能永远是空的。
 
 ## 常见坑
 

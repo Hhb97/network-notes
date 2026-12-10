@@ -103,16 +103,52 @@ RDMA（RoCEv2）把网络协议栈卸载到网卡，实现低延迟与低 CPU �
 
 ## 例子：封装开销估算
 
-```text
-内层以太网帧 1514 B
-+ VXLAN 头 8 B
-+ 外层 UDP 8 B
-+ 外层 IP 20 B
-+ 外层以太网 14 B
-= 1564 B（不含 FCS）
+VXLAN 在原始以太帧外面再套一层，开销是固定的 50 字节：
 
-Underlay MTU 至少 1600，推荐 9000（jumbo）
+```text
+外层以太头      14
+外层 IP 头      20
+外层 UDP 头      8
+VXLAN 头         8
+                --
+合计            50
 ```
+
+所以物理 MTU 1500 时，虚拟机里能用的 MTU 只剩 1450：
+
+```text
+物理 MTU               1500
+减 VXLAN 封装           -50
+虚拟机 MTU             1450
+再减 IP 20 + TCP 20     -40
+应用可用 MSS           1410
+```
+
+**很多云环境的虚拟机默认 MTU 是 1450 而不是 1500，原因就在这里。**
+
+有效载荷比例随包大小变化很剧烈：
+
+| 内层包大小 | 加封装后 | 开销占比 |
+| --- | --- | --- |
+| 1450 字节（大包） | 1500 | **3.3%** |
+| 512 字节 | 562 | 8.9% |
+| **64 字节（小包）** | 114 | **44%** |
+
+**小包场景下封装开销接近一半**——这就是 overlay 网络在「大量小包」的负载（高频 RPC、游戏服务器、监控上报）上表现明显变差的原因。
+
+**两个解决方向：**
+
+```bash
+# 一、底层网络用巨帧，让内层能跑满 1500
+ip link set eth0 mtu 9000       # 物理网卡
+# 虚拟机里就可以用标准 1500，封装后 1550，底层撑得住
+
+# 二、确认网卡卸载开着，让硬件做封装解封装
+ethtool -k eth0 | grep -E 'tx-udp_tnl|rx-udp_tnl'
+# tx-udp_tnl-segmentation: on      ← 要是 off，CPU 开销高很多
+```
+
+**第二条经常被忽略。** 卸载没开的话，每个包的封装都由 CPU 做，10G 以上的流量会吃掉好几个核——**而症状只是「软中断 CPU 莫名其妙很高」，很难联想到 overlay 封装。**
 
 ## 深化：故障域不同
 
@@ -125,13 +161,58 @@ Underlay MTU 至少 1600，推荐 9000（jumbo）
 
 ## 进阶：ECMP 与哈希极化
 
-ECMP 按五元组哈希选择路径。若流量特征单一（例如大量相同 IP 对、不同端口被 NAT 抹平），可能全部落到同一条链路，形成哈希极化。
+多路径的流量分布，可能因为哈希函数的选择而完全失衡：
 
-对策：
+<figure class="fig">
+<svg viewBox="0 0 760 282" class="dg" role="img" aria-label="图 3：多级 ECMP 使用相同哈希函数导致流量集中">
+<text class="th" x="380" y="28" text-anchor="middle">两级都用同一个哈希，第二级就失效了</text>
+<rect class="b1" x="30" y="70" width="120" height="40" rx="8"/>
+<text class="ts" x="90" y="90" text-anchor="middle" dominant-baseline="middle">入口</text>
+<line class="l" x1="150" y1="84" x2="188" y2="70" marker-end="url(#arr)"/>
+<line class="l" x1="150" y1="96" x2="188" y2="124" marker-end="url(#arr)"/>
+<rect class="b2" x="190" y="50" width="130" height="38" rx="8"/>
+<text class="ts" x="255" y="69" text-anchor="middle" dominant-baseline="middle">一级 A</text>
+<rect class="b2" x="190" y="106" width="130" height="38" rx="8"/>
+<text class="ts" x="255" y="125" text-anchor="middle" dominant-baseline="middle">一级 B</text>
+<line class="l" x1="320" y1="69" x2="388" y2="69" marker-end="url(#arr)"/>
+<line class="l" x1="320" y1="125" x2="388" y2="125" marker-end="url(#arr)"/>
+<rect class="b4" x="390" y="50" width="130" height="38" rx="8"/>
+<text class="ts" x="455" y="69" text-anchor="middle" dominant-baseline="middle">二级 C 全满</text>
+<rect class="bg" x="390" y="106" width="130" height="38" rx="8"/>
+<text class="ts" x="455" y="125" text-anchor="middle" dominant-baseline="middle">二级 D 全空</text>
+<text class="ta" x="620" y="69" text-anchor="middle">同一批流再算一次</text>
+<text class="ts" x="620" y="93" text-anchor="middle">哈希结果和上一级一样</text>
+<text class="ts" x="620" y="125" text-anchor="middle">于是全挤到同一条</text>
+<text class="ta" x="380" y="186" text-anchor="middle">每一级单独看都是均匀的，叠在一起就极化了</text>
+<rect class="bg" x="40" y="200" width="680" height="76" rx="9"/>
+<text class="th" x="380" y="220" text-anchor="middle">两个解法</text>
+<text class="ts" x="380" y="244" text-anchor="middle">每一级用不同的哈希种子，让同一批流在下一级重新打散</text>
+<text class="ts" x="380" y="266" text-anchor="middle">或者扩大哈希输入，比如把隧道外层源端口也算进去</text>
+</svg>
+<figcaption>图 3：这是个纯粹的数学问题，排查时很容易误判成链路故障</figcaption>
+</figure>
 
-- 使用更丰富的哈希字段（内层五元组、VNI）；
-- 启用弹性哈希（flowlet switching）拆分大象流；
-- 监控每条 Spine 链路利用率，而不只看聚合带宽。
+**ECMP 的第二个问题是大象流。** 哈希按流做，一条流无论多大都只走一条路径：
+
+```text
+10 条流，其中 1 条占了 80% 的流量
+ECMP 分到 4 条链路 → 那条大流独占一条并把它打满
+                     另外 3 条基本空闲
+整体带宽利用率约 30%，但已经有一条在丢包
+```
+
+症状是「总带宽没跑满，却在丢包」——**和哈希极化的症状很像，但原因完全不同**。区分办法是看流量分布：极化是所有流挤在一条，大象流是一条流占满一条。
+
+几种改进：
+
+| 做法 | 粒度 | 代价 |
+| --- | --- | --- |
+| 标准 ECMP | 按流 | 有大象流问题 |
+| 动态负载均衡 | 按流，但会重新分配 | 要交换机支持，可能乱序 |
+| **flowlet 交换** | **按流内的突发间隙** | **乱序风险很小** |
+| 逐包轮询 | 按包 | 乱序严重，TCP 性能反而下降 |
+
+**flowlet 是其中最巧妙的。** TCP 发送天然一阵一阵，两阵之间有间隙；如果间隙大于两条路径的延迟差，就可以在间隙处切换而不造成乱序。**它拿到了接近逐包的均衡度，又几乎没有乱序代价**——前提是路径间延迟差足够小，这在数据中心内部成立，在广域网上就不成立了。
 
 ## 常见坑
 

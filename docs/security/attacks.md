@@ -1,6 +1,6 @@
 ---
 level: 进阶
-tags: [网络攻击, DDoS, ARP欺骗, SYN洪泛, DNS劫持]
+tags: [网络攻击, DDoS, ARP 欺骗, SYN 洪泛, DNS 劫持]
 summary: 常见网络攻击原理与防护：SYN 洪泛、ARP 欺骗、DNS 劫持、反射放大与 DDoS 的分层缓解。
 ---
 
@@ -101,12 +101,51 @@ summary: 常见网络攻击原理与防护：SYN 洪泛、ARP 欺骗、DNS 劫�
 ## 例子：观察 SYN 洪泛
 
 ```bash
+# 看半连接队列溢出计数
+netstat -s | grep -i -E 'listen|syn'
+# 看当前 SYN_RECV 数量
 ss -tan state syn-recv | wc -l
-netstat -s | grep -i "SYNs to LISTEN"
-dmesg | grep -i "possible SYN flooding"
 ```
 
-若 SYN_RECV 快速上升且来源分散，先开启 SYN Cookie 并联系上游清洗。
+正常情况下 `SYN_RECV` 只有个位数。被攻击时：
+
+```text
+ss -tan state syn-recv | wc -l
+  1024                          ← 刚好等于 backlog 上限
+
+netstat -s | grep -i listen
+  48291 SYNs to LISTEN sockets dropped      ← 这个数在飞涨
+```
+
+**两个数一起看才能确认**：队列满 + 丢弃计数上涨 = 半连接队列被打满。
+
+算一下攻击成本有多低：
+
+```text
+一个 SYN 包 74 字节
+攻击者用 10 Mbps 上行 → 每秒约 16900 个 SYN
+服务端半连接队列 1024，每个表项保留 63 秒（重试 5 次）
+→ 不到 0.1 秒就能打满
+```
+
+**攻击者花 10 Mbps，就能让服务端完全无法接受新连接。** 这就是 SYN 洪泛的不对称性——代价差了几个数量级。
+
+防护的核心是 SYN Cookie：
+
+```bash
+sysctl -w net.ipv4.tcp_syncookies=1     # 默认就是开的
+```
+
+它的原理很巧妙：**队列满时不再保存半连接状态，而是把状态编码进序号里发回去**。
+
+```text
+正常流程：收到 SYN → 分配表项记住它 → 等 ACK
+Cookie：  收到 SYN → 算一个带时间戳和哈希的序号发回 → 什么都不存
+          收到 ACK → 验证 ack-1 是不是自己算出来的那个序号
+          验证通过才建立连接
+```
+
+**不存状态，就没有状态可被耗尽。** 代价是丢掉了 SYN 包里的一些选项（窗口缩放、SACK 要靠额外编码），所以只在队列满时才启用——**这也是为什么它是「兜底」而不是「默认走」**。
 
 ## 深化：安全是链式防守
 
@@ -119,15 +158,46 @@ dmesg | grep -i "possible SYN flooding"
 
 ## 进阶：零信任与网络边界的消解
 
-传统安全模型信任「内网」；现代环境中分支、云与远程办公让边界模糊。
+SYN 洪泛这类攻击能成立，依赖一个假设：**攻击者在边界之外**。而这个假设正在失效：
 
-零信任的原则：
+<figure class="fig">
+<svg viewBox="0 0 760 282" class="dg" role="img" aria-label="图 3：传统边界模型与零信任模型的信任假设对比">
+<text class="th" x="380" y="28" text-anchor="middle">信任的边界画在哪</text>
+<rect class="bg" x="30" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="195" y="74" text-anchor="middle">传统边界模型</text>
+<text class="ts" x="195" y="104" text-anchor="middle">外网不可信，内网可信</text>
+<text class="ts" x="195" y="128" text-anchor="middle">防护集中在边界那一道</text>
+<text class="ts" x="195" y="152" text-anchor="middle">进来之后基本畅通</text>
+<text class="ta" x="195" y="180" text-anchor="middle">一旦被突破，横向移动无阻</text>
+<rect class="bg" x="400" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="565" y="74" text-anchor="middle">零信任</text>
+<text class="ts" x="565" y="104" text-anchor="middle">不存在「可信的网络位置」</text>
+<text class="ts" x="565" y="128" text-anchor="middle">每次访问都验证身份与授权</text>
+<text class="ts" x="565" y="152" text-anchor="middle">服务之间也要双向认证</text>
+<text class="ta" x="565" y="180" text-anchor="middle">被突破一点，影响面也有限</text>
+<text class="ta" x="380" y="226" text-anchor="middle">推动这个转变的不是理念，是远程办公和云把边界变没了</text>
+<rect class="bg" x="40" y="240" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="257" text-anchor="middle" dominant-baseline="middle">员工在家、服务在云上，「内网」这个概念本身就不存在了</text>
+</svg>
+<figcaption>图 3：不是边界模型变差了，是它赖以成立的那个「内外」没有了</figcaption>
+</figure>
 
-- 默认不信任任何网络位置；
-- 每次访问都验证身份、设备与上下文；
-- 最小权限与持续评估。
+落地时三件事缺一不可：
 
-网络层仍重要（微分段、加密），但身份与策略成为新的边界。
+```text
+身份      每个服务有自己的证书，不靠 IP 判断是谁
+授权      每次调用都查策略，而不是「在内网就放行」
+加密      服务之间的流量默认 mTLS，网络被监听也拿不到内容
+```
+
+**服务网格做的就是把这三件事从应用里抽出来**，放进 sidecar：应用照常发明文 HTTP，sidecar 负责加 mTLS、查策略、记审计。应用代码不用改，这是它能推广的关键。
+
+但有两个常被忽略的代价：
+
+- **证书的生命周期管理变成核心基础设施。** 几千个服务、证书有效期几小时，签发、轮换、吊销全部要自动化。这套东西挂了，整个集群的服务间调用全断——**它的可用性要求比业务系统还高**。
+- **调试变难。** 原来 tcpdump 抓一下就能看到请求，现在全是加密流量。要看内容只能在 sidecar 的访问日志里找，或者在应用侧打点。**可观测性要重新建一遍**，这部分工作量常常被低估。
+
+所以零信任的现实路径通常是渐进的：**先做身份和加密（技术上明确），再慢慢收紧授权策略（要和业务对齐，最费时间）**。一上来就想把所有策略都定死的项目，大多卡在第二步。
 
 ## 常见坑
 

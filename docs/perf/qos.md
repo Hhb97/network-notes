@@ -19,7 +19,7 @@ summary: QoS 与队列调度：分类、标记、整形与拥塞管理，理解�
 4. **拥塞管理**：队列调度与主动丢弃。
 
 <figure class="fig">
-<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 2：整形把超额流量排队，监管把超额流量直接丢弃">
+<svg viewBox="0 0 760 230" class="dg" role="img" aria-label="图 1：整形把超额流量排队，监管把超额流量直接丢弃">
 <text class="th" x="380" y="34" text-anchor="middle">整形 vs 监管：一个排队，一个直接丢</text>
 <rect class="bg" x="40" y="56" width="330" height="110" rx="10"/>
 <text class="th" x="205" y="76" text-anchor="middle">Shaping 整形</text>
@@ -37,7 +37,7 @@ summary: QoS 与队列调度：分类、标记、整形与拥塞管理，理解�
 <text class="ts" x="380" y="196" text-anchor="middle" dominant-baseline="middle">对 TCP：整形让它自然降速，监管会触发重传甚至超时</text>
 <text class="ts" x="380" y="216" text-anchor="middle" dominant-baseline="middle">入向只能监管（包已经到了），出向两者都可以</text>
 </svg>
-<figcaption>图 2：选哪个，取决于你愿意付延迟还是付丢包</figcaption>
+<figcaption>图 1：选哪个，取决于你愿意付延迟还是付丢包</figcaption>
 </figure>
 
 第 3 步里这两个最容易混：**整形**把超额的包排进队列慢慢发，代价是延迟上升；**监管**直接把超额的包丢掉，延迟不变但丢包率升。
@@ -45,7 +45,7 @@ summary: QoS 与队列调度：分类、标记、整形与拥塞管理，理解�
 对 TCP 来说差别很大——整形让发送方因为 RTT 变长而自然降速，比较温和；监管制造的丢包会触发重传甚至超时重置窗口，吞吐波动更剧烈。另外**入方向只能监管**（包已经到了，排队也没用），出方向两者都可以。
 
 <figure class="fig">
-<svg viewBox="0 0 760 210" class="dg" role="img" aria-label="图 1：QoS 从分类到出队的完整链路">
+<svg viewBox="0 0 760 210" class="dg" role="img" aria-label="图 2：QoS 从分类到出队的完整链路">
 <text class="ts" x="380" y="24" text-anchor="middle">QoS 是资源分配策略</text>
 <rect class="b1" x="25" y="66" width="125" height="44" rx="9"/>
 <rect class="b2" x="175" y="66" width="125" height="44" rx="9"/>
@@ -69,7 +69,7 @@ summary: QoS 与队列调度：分类、标记、整形与拥塞管理，理解�
 <rect class="bg" x="20" y="178" width="720" height="24" rx="7"/>
 <text class="ts" x="380" y="190" text-anchor="middle" dominant-baseline="middle">标记可被重写 · 调度会饿死低优先级 · ECN 控制队列</text>
 </svg>
-<figcaption>图 1：QoS 从分类到出队的完整链路</figcaption>
+<figcaption>图 2：QoS 从分类到出队的完整链路</figcaption>
 </figure>
 
 ## 二、调度算法
@@ -100,13 +100,47 @@ summary: QoS 与队列调度：分类、标记、整形与拥塞管理，理解�
 ## 例子：查看队列
 
 ```bash
+# 看接口上挂了什么排队规则，以及它的统计
 tc -s qdisc show dev eth0
-# 看 backlog、dropped、overlimits
-
-cat /proc/net/psched
 ```
 
-队列持续有 backlog 且 dropped 增长，说明整形与拥塞策略需要调整。
+```text
+qdisc fq_codel 8001: root refcnt 2 limit 10240p flows 1024 quantum 1514
+ target 5ms interval 100ms memory_limit 32Mb ecn
+ Sent 8234567890 bytes 6123456 pkt (dropped 1823, overlimits 0 requeues 42)
+ backlog 0b 0p requeues 42
+   maxpacket 1514 drop_overlimit 0 new_flow_count 83621 ecn_mark 921
+```
+
+**几个数要会读：**
+
+| 字段 | 含义 | 异常时说明什么 |
+| --- | --- | --- |
+| `dropped` | 主动丢弃数 | CoDel 正常工作就会有，不是故障 |
+| `backlog` | 当前队列里积压 | 持续大于 0 说明出口在排队 |
+| `drop_overlimit` | 因超过 limit 被丢 | 不为 0 说明队列上限太小 |
+| **`ecn_mark`** | **打了 ECN 标记的包数** | **有值说明 ECN 在生效** |
+
+**`dropped` 不为 0 不等于有问题。** `fq_codel` 的工作方式就是「队列里待太久就丢一个，给发送方降速信号」——这 1823 个丢包是它在正常履职。真正要看的是 `drop_overlimit`，那才是队列被撑爆。
+
+配置优先级队列：
+
+```bash
+# 三个优先级带，低延迟流量走 band 0
+tc qdisc add dev eth0 root handle 1: prio bands 3
+# 按 DSCP 标记分流
+tc filter add dev eth0 parent 1: protocol ip prio 1 \
+   u32 match ip tos 0xb8 0xfc flowid 1:1
+```
+
+**`prio` 是严格优先级：只要 band 0 有包，band 1 和 2 就一个都发不出去。** 这带来一个风险：
+
+```text
+band 0 的流量如果持续占满带宽
+→ band 1 和 2 完全饿死，不是变慢而是彻底不通
+```
+
+**所以严格优先级一定要配合限速**，给高优先级流量设一个带宽上限（比如不超过 30%），剩下的留给其他队列。只配优先级不配限速，是 QoS 配置里最常见的事故来源。
 
 ## 深化：QoS 不是安全机制
 
@@ -119,15 +153,51 @@ cat /proc/net/psched
 
 ## 进阶：ECN 与 PFC 的配合
 
-ECN 在 IP 头标记「经历拥塞」而不丢包，TCP 接收方通过 ACK 回传，发送方降速。
+拥塞信号有两种发法，各自解决不同问题：
 
-PFC 在二层按优先级暂停流量，实现无损，但：
+<figure class="fig">
+<svg viewBox="0 0 760 282" class="dg" role="img" aria-label="图 3：ECN 端到端标记与 PFC 逐跳反压的作用范围不同">
+<text class="th" x="380" y="28" text-anchor="middle">两种拥塞信号，作用范围完全不同</text>
+<rect class="bg" x="30" y="52" width="330" height="152" rx="10"/>
+<text class="th" x="195" y="74" text-anchor="middle">ECN 端到端标记</text>
+<text class="ts" x="195" y="104" text-anchor="middle">队列变长时在包头打一个标记</text>
+<text class="ts" x="195" y="128" text-anchor="middle">接收端回传给发送端</text>
+<text class="ts" x="195" y="152" text-anchor="middle">发送端降速</text>
+<text class="ta" x="195" y="180" text-anchor="middle">反应慢一个往返，但只影响那条流</text>
+<rect class="bg" x="400" y="52" width="330" height="152" rx="10"/>
+<text class="th" x="565" y="74" text-anchor="middle">PFC 逐跳反压</text>
+<text class="ts" x="565" y="104" text-anchor="middle">队列快满时给上一跳发暂停帧</text>
+<text class="ts" x="565" y="128" text-anchor="middle">上一跳立刻停发</text>
+<text class="ts" x="565" y="152" text-anchor="middle">实现真正的零丢包</text>
+<text class="ta" x="565" y="180" text-anchor="middle">反应快，但会连带暂停无辜的流</text>
+<text class="ta" x="380" y="228" text-anchor="middle">PFC 的暂停会一跳跳往回传，严重时整个网络停住</text>
+<rect class="bg" x="40" y="242" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="259" text-anchor="middle" dominant-baseline="middle">所以实践是 ECN 为主、PFC 只做最后兜底</text>
+</svg>
+<figcaption>图 3：PFC 的「零丢包」是用「可能连累全网」换来的</figcaption>
+</figure>
 
-- 暂停可能向上游传播，造成拥塞树；
-- 某些场景会形成死锁（PFC deadlock）；
-- 需要 ECN 提前降速，减少 PFC 触发频率。
+**PFC 的风险要具体说清楚**，因为它在 RDMA 网络里是必选项：
 
-RDMA/RoCE 网络必须同时设计两者。
+```text
+交换机 A 的某个队列快满 → 给上游 B 发 PAUSE
+B 停发 → B 自己的队列开始涨 → B 给上游 C 发 PAUSE
+C 停发 → ……
+```
+
+这叫**拥塞扩散**。更糟的情况是形成环路：A 等 B、B 等 C、C 又等 A，整个网络死锁，谁都发不出去。**这在生产的 RDMA 集群里真实发生过，而且很难自愈——通常要人工重启交换机端口。**
+
+所以正确的配法是分层的：
+
+```text
+主力机制   ECN + DCQCN：队列刚开始涨就标记，发送端提前降速
+兜底机制   PFC：阈值设在很高的位置，只有 ECN 完全来不及时才触发
+防死锁     配 PFC 看门狗，检测到长时间暂停就强制丢弃并告警
+```
+
+**三条里第三条最容易漏。** 看门狗的作用是「宁可丢包，也不要死锁」——它承认了 PFC 的零丢包目标在极端情况下必须放弃。
+
+还有一个常见的配置错误：**ECN 阈值设得比 PFC 阈值还高**。这样 PFC 会先触发，ECN 永远没机会工作，等于只开了兜底机制。两个阈值的顺序必须是「ECN 先、PFC 后」，而且中间要留足够的缓冲——**这个间距要能覆盖一个 RTT 内还会到达的流量**，否则 ECN 的降速信号还没生效，PFC 就已经被触发了。
 
 ## 常见坑
 

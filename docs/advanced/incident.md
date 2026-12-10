@@ -117,14 +117,42 @@ summary: 三个真实感的网络故障案例：大包不通、连接数暴涨�
 
 ## 例子：案例 A 的证据链
 
+一次真实排查的完整证据链，每一步都在缩小范围：
+
 ```text
-14:02 VPN 上线
-14:10 用户反馈上传卡住
-14:12 ping -s 1472 失败 / ping -s 1200 成功
-14:15 tcpdump 看到 ICMP frag-needed 被丢弃
-14:25 隧道 MTU 1400 → 1360，MSS Clamping 开启
-14:31 上传恢复
+10:02  告警：订单服务 P99 从 80 ms 涨到 2.1 s
+10:04  确认影响面：只有订单服务，同机房其他服务正常
+       → 排除机房级、网络设备级问题
+10:06  看订单服务的下游：Redis 和数据库自身指标都正常
+       → 排除下游
+10:09  ss -tan | grep TIME_WAIT | wc -l → 5 万多，端口接近耗尽
+       → 指向连接管理
+10:12  tcplife 确认：到数据库的连接平均只活 3 毫秒
+       → 连接池失效了
+10:15  查变更记录：09:58 有一次发布，改了数据源配置
+       → 时间对得上
+10:18  回滚，P99 恢复到 85 ms
 ```
+
+**每一步都在排除，而不是在猜。** 三个关键节点：
+
+| 步骤 | 排除/确认了什么 | 用的证据 |
+| --- | --- | --- |
+| 10:04 | 排除基础设施层面 | 影响面只有一个服务 |
+| 10:06 | 排除下游依赖 | 下游自身指标正常 |
+| **10:15** | **确认根因** | **变更时间和告警时间对得上** |
+
+**最后一步是整条链里最重要的。** 前面几步都只建立了「相关」，变更记录才提供了「因果」——**没有这一步，回滚就只是碰运气，而且下次还会再发生。**
+
+**能在 16 分钟内定位，靠的是三样事前就位的东西：**
+
+```text
+分服务的 P99 指标     让 10:04 只花了两分钟
+下游调用耗时埋点       让 10:06 能直接排除下游
+变更记录与时间戳       让 10:15 能对上因果
+```
+
+**三样都是事前准备，事中补不了。** 所以复盘真正的产出往往不是「这次怎么修的」，而是「下次要更快，现在还缺哪块数据」。
 
 ## 深化：排除假设也要记录
 
@@ -137,13 +165,63 @@ summary: 三个真实感的网络故障案例：大包不通、连接数暴涨�
 
 ## 进阶：把事故变成测试
 
-每次事故都应沉淀为：
+事故的价值在于它暴露了一个你没想到的失败模式，而这个模式值得被固化下来：
 
-- 一条监控规则（能提前发现）；
-- 一个回归用例（能复现症状）；
-- 一条配置基线（防止手工漂移）。
+<figure class="fig">
+<svg viewBox="0 0 760 276" class="dg" role="img" aria-label="图 3：从事故到自动化测试的闭环">
+<text class="th" x="380" y="28" text-anchor="middle">一次事故，应该留下三样东西</text>
+<rect class="b4" x="30" y="62" width="150" height="44" rx="8"/>
+<text class="ts" x="105" y="84" text-anchor="middle" dominant-baseline="middle">事故</text>
+<line class="l" x1="180" y1="84" x2="208" y2="84" marker-end="url(#arr)"/>
+<rect class="b3" x="210" y="62" width="160" height="44" rx="8"/>
+<text class="ts" x="290" y="78" text-anchor="middle" dominant-baseline="middle">根因与时间线</text>
+<text class="ts" x="290" y="96" text-anchor="middle" dominant-baseline="middle">复盘产出</text>
+<line class="l" x1="370" y1="84" x2="398" y2="84" marker-end="url(#arr)"/>
+<rect class="b2" x="400" y="62" width="160" height="44" rx="8"/>
+<text class="ts" x="480" y="78" text-anchor="middle" dominant-baseline="middle">一个会失败的</text>
+<text class="ts" x="480" y="96" text-anchor="middle" dominant-baseline="middle">自动化测试</text>
+<line class="l" x1="560" y1="84" x2="588" y2="84" marker-end="url(#arr)"/>
+<rect class="b1" x="590" y="62" width="140" height="44" rx="8"/>
+<text class="ts" x="660" y="84" text-anchor="middle" dominant-baseline="middle">进 CI</text>
+<text class="ta" x="380" y="138" text-anchor="middle">没有第三步，同一个坑几个月后还会再踩一次</text>
+<rect class="bg" x="40" y="154" width="680" height="112" rx="9"/>
+<text class="th" x="380" y="174" text-anchor="middle">三样东西各自的作用</text>
+<text class="ts" x="380" y="198" text-anchor="middle">修复：让这次的问题消失</text>
+<text class="ts" x="380" y="220" text-anchor="middle">监控：让下次同类问题被更早发现</text>
+<text class="ts" x="380" y="242" text-anchor="middle">测试：让这个问题不可能再被引入</text>
+<text class="ta" x="380" y="262" text-anchor="middle">只做第一条的复盘，等于什么都没做</text>
+</svg>
+<figcaption>图 3：修复止血，监控缩短发现时间，测试才是真正的闭环</figcaption>
+</figure>
 
-如果事故复盘没有产出这三样，下次大概率还会以另一种形式重现。
+**接着上面那个连接池的案例，三样东西分别长什么样：**
+
+```text
+修复   回滚配置，并修正数据源的连接池参数
+监控   加一条告警：到数据库的新建连接速率超过阈值就报
+测试   集成测试里断言「跑完 100 次查询后，新建连接数小于 5」
+```
+
+**第三条最有价值，也最容易被跳过。** 它把一件「人要记得的事」变成了「机器会检查的事」——人员会流动，记忆会褪色，CI 不会。
+
+网络相关的失败模式特别适合做成测试，因为它们大多能用工具注入：
+
+| 失败模式 | 怎么在测试里复现 |
+| --- | --- |
+| 下游超时 | `tc netem delay` 注入延迟 |
+| 丢包 | `tc netem loss 5%` |
+| 连接被拒 | 直接停掉依赖的容器 |
+| **连接泄漏** | **跑一轮压测后断言连接数** |
+| MTU 问题 | 把测试网络的 MTU 调小 |
+
+```bash
+# 注入 200 毫秒延迟和 5% 丢包，看服务能不能正常降级
+tc qdisc add dev eth0 root netem delay 200ms loss 5%
+# 测完记得删
+tc qdisc del dev eth0 root
+```
+
+**这类测试的断言不应该是「还能正常工作」，而应该是「以预期的方式失败」**——比如「在 3 秒内返回降级结果」，而不是「挂起 60 秒」。**能不能优雅地失败，才是这些测试真正要验证的东西。**
 
 ## 常见坑
 

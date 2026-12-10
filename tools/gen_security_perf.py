@@ -200,25 +200,110 @@ write(
    '新连接被丢弃，日志出现 table full；需要调大上限或缩短超时。'),
   ('对称 NAT 为什么难打洞？',
    '它为不同目的地址分配不同外部端口，双方无法预测对方映射后的地址端口。')],
- example=('查看 NAT 映射', '''```bash
-conntrack -L -n | grep 192.168.1.23
-# tcp 6 431999 ESTABLISHED src=192.168.1.23 dst=8.8.8.8 sport=51234 dport=443 \
-# src=8.8.8.8 dst=203.0.113.5 dport=51234 sport=443
-
+ example=('查看 NAT 映射', r'''
+```bash
+# 看当前连接跟踪表
+conntrack -L | head
+# 看表项数和上限
 cat /proc/sys/net/netfilter/nf_conntrack_count
 cat /proc/sys/net/netfilter/nf_conntrack_max
-```'''),
- advanced=('NAT 对应用协议的影响', '''有些协议在载荷里携带 IP 与端口（如 FTP、SIP），普通 NAT 改了首部却没改载荷，导致连接失败。
+```
 
-需要应用层网关（ALG）帮忙改写，但 ALG 常引入安全问题。现代协议更倾向：
+```text
+tcp 6 431999 ESTABLISHED src=10.0.0.5 dst=1.1.1.1 sport=51234 dport=443 \
+    [UNREPLIED] src=1.1.1.1 dst=203.0.113.9 sport=443 dport=51234 mark=0 use=1
+    ↑ 第一组是原始方向，第二组是回包要匹配的方向
+```
 
-- 用 STUN/TURN/ICE 明确处理 NAT 穿透；
-- 用 TLS 加密后由代理统一处理；
-- 避免把地址信息写进载荷。''')
+**表项数是有上限的，而且撞上去的症状很突然：**
+
+```text
+nf_conntrack_max 默认 262144（随内存大小变）
+每个表项约 300 字节 → 满表约 75 MB
+
+表满之后：新连接被直接丢弃
+dmesg 里出现 "nf_conntrack: table full, dropping packet"
+```
+
+**现象是「新连接建不上，已有连接正常」**——这个特征很有辨识度，因为大多数网络故障是两者一起坏。
+
+算一下什么时候会满：
+
+```text
+每秒 5000 个新连接，TCP ESTABLISHED 超时 5 天（默认 432000 秒）
+显然撑不住，但多数连接会正常关闭，进入 TIME_WAIT 只留 120 秒
+实际占用 ≈ 5000 × 120 = 60 万
+```
+
+**60 万超过了默认的 26 万。** 两个方向处理：
+
+```bash
+# 加大上限（内存够的话）
+sysctl -w net.netfilter.nf_conntrack_max=1048576
+
+# 缩短已关闭连接的跟踪时间
+sysctl -w net.netfilter.nf_conntrack_tcp_timeout_time_wait=30
+```
+
+更根本的做法是**让不需要跟踪的流量绕过 conntrack**：
+
+```bash
+# 对某些流量打 NOTRACK，比如纯转发的内网流量
+iptables -t raw -A PREROUTING -s 10.0.0.0/8 -d 10.0.0.0/8 -j NOTRACK
+```
+
+**这条在高流量网关上收益很大**——conntrack 的开销不只是内存，每个包都要查表。
+'''),
+ advanced=('NAT 对应用协议的影响', r'''
+NAT 改的是地址和端口，但有些协议把地址写在了载荷里：
+
+<figure class="fig">
+<svg viewBox="0 0 760 276" class="dg" role="img" aria-label="图 3：协议把地址写进载荷时 NAT 会改不全">
+<text class="th" x="380" y="28" text-anchor="middle">NAT 只改包头，改不到载荷里的地址</text>
+<rect class="b2" x="30" y="66" width="200" height="44" rx="8"/>
+<text class="ts" x="130" y="82" text-anchor="middle" dominant-baseline="middle">内网主机</text>
+<text class="ts" x="130" y="100" text-anchor="middle" dominant-baseline="middle">10.0.0.5</text>
+<line class="l" x1="230" y1="88" x2="258" y2="88" marker-end="url(#arr)"/>
+<rect class="b3" x="260" y="66" width="200" height="44" rx="8"/>
+<text class="ts" x="360" y="82" text-anchor="middle" dominant-baseline="middle">NAT 网关</text>
+<text class="ts" x="360" y="100" text-anchor="middle" dominant-baseline="middle">包头改成 203.0.113.9</text>
+<line class="l" x1="460" y1="88" x2="488" y2="88" marker-end="url(#arr)"/>
+<rect class="b4" x="490" y="66" width="240" height="44" rx="8"/>
+<text class="ts" x="610" y="82" text-anchor="middle" dominant-baseline="middle">对端收到</text>
+<text class="ts" x="610" y="100" text-anchor="middle" dominant-baseline="middle">载荷里还写着 10.0.0.5</text>
+<text class="ta" x="380" y="146" text-anchor="middle">对端按载荷里的地址回连，当然连不上</text>
+<rect class="bg" x="40" y="162" width="680" height="100" rx="9"/>
+<text class="th" x="380" y="182" text-anchor="middle">受影响的典型协议</text>
+<text class="ts" x="380" y="206" text-anchor="middle">FTP 主动模式：PORT 命令里带的是内网地址和端口</text>
+<text class="ts" x="380" y="228" text-anchor="middle">SIP 与 RTP：信令里协商的媒体地址同样是内网的</text>
+<text class="ts" x="380" y="250" text-anchor="middle">所以要靠 ALG 去改载荷，或者让应用自己处理</text>
+</svg>
+<figcaption>图 3：把地址写进载荷的协议，都是在 NAT 普及之前设计的</figcaption>
+</figure>
+
+两类解法，各有各的问题：
+
+**一、ALG（应用层网关）。** 让 NAT 设备认识这些协议，连载荷一起改。`nf_conntrack_ftp`、`nf_conntrack_sip` 就是干这个的。
+
+```text
+优点：应用无感知
+缺点：加密之后就失效了（看不到载荷）
+      而且 ALG 本身是常见的漏洞来源，很多环境干脆禁用
+```
+
+**二、让应用自己发现公网地址。** STUN 协议就是为此而生：客户端问一个外部服务器「你看到的我的地址是什么」，然后把那个地址写进信令。
+
+```text
+优点：不依赖中间设备，加密下也能用
+缺点：对称型 NAT 下失效（不同目标用不同映射），要退回 TURN 中继
+```
+
+**WebRTC 的 ICE 框架把这两条路都走了一遍**：先试直连，不行试 STUN 打洞，再不行走 TURN 中继。三级降级，每一级成功率更高但成本也更高——**而这一整套复杂度，根源就是上图那个「载荷里的地址改不了」**。
+''')
 )
 
 write(
- 'security/attacks','进阶',['网络攻击','DDoS','ARP欺骗','SYN洪泛','DNS劫持'],
+ 'security/attacks','进阶',['网络攻击','DDoS','ARP 欺骗','SYN 洪泛','DNS 劫持'],
  '常见网络攻击原理与防护：SYN 洪泛、ARP 欺骗、DNS 劫持、反射放大与 DDoS 的分层缓解。',
  '常见网络攻击与防护',
  ['攻击面覆盖各层：ARP（链路）、SYN/IP 欺骗（网络与传输）、DNS/HTTP（应用）。',
@@ -273,22 +358,96 @@ write(
    '伪造受害者源地址向开放服务发小请求，服务把大响应发给受害者，放大流量。'),
   ('为什么 DDoS 不能只靠应用限流？',
    '带宽被打满时请求到不了应用；需要在网络与传输层上游分流和过滤。')],
- example=('观察 SYN 洪泛', '''```bash
+ example=('观察 SYN 洪泛', r'''
+```bash
+# 看半连接队列溢出计数
+netstat -s | grep -i -E 'listen|syn'
+# 看当前 SYN_RECV 数量
 ss -tan state syn-recv | wc -l
-netstat -s | grep -i "SYNs to LISTEN"
-dmesg | grep -i "possible SYN flooding"
 ```
 
-若 SYN_RECV 快速上升且来源分散，先开启 SYN Cookie 并联系上游清洗。'''),
- advanced=('零信任与网络边界的消解', '''传统安全模型信任「内网」；现代环境中分支、云与远程办公让边界模糊。
+正常情况下 `SYN_RECV` 只有个位数。被攻击时：
 
-零信任的原则：
+```text
+ss -tan state syn-recv | wc -l
+  1024                          ← 刚好等于 backlog 上限
 
-- 默认不信任任何网络位置；
-- 每次访问都验证身份、设备与上下文；
-- 最小权限与持续评估。
+netstat -s | grep -i listen
+  48291 SYNs to LISTEN sockets dropped      ← 这个数在飞涨
+```
 
-网络层仍重要（微分段、加密），但身份与策略成为新的边界。''')
+**两个数一起看才能确认**：队列满 + 丢弃计数上涨 = 半连接队列被打满。
+
+算一下攻击成本有多低：
+
+```text
+一个 SYN 包 74 字节
+攻击者用 10 Mbps 上行 → 每秒约 16900 个 SYN
+服务端半连接队列 1024，每个表项保留 63 秒（重试 5 次）
+→ 不到 0.1 秒就能打满
+```
+
+**攻击者花 10 Mbps，就能让服务端完全无法接受新连接。** 这就是 SYN 洪泛的不对称性——代价差了几个数量级。
+
+防护的核心是 SYN Cookie：
+
+```bash
+sysctl -w net.ipv4.tcp_syncookies=1     # 默认就是开的
+```
+
+它的原理很巧妙：**队列满时不再保存半连接状态，而是把状态编码进序号里发回去**。
+
+```text
+正常流程：收到 SYN → 分配表项记住它 → 等 ACK
+Cookie：  收到 SYN → 算一个带时间戳和哈希的序号发回 → 什么都不存
+          收到 ACK → 验证 ack-1 是不是自己算出来的那个序号
+          验证通过才建立连接
+```
+
+**不存状态，就没有状态可被耗尽。** 代价是丢掉了 SYN 包里的一些选项（窗口缩放、SACK 要靠额外编码），所以只在队列满时才启用——**这也是为什么它是「兜底」而不是「默认走」**。
+'''),
+ advanced=('零信任与网络边界的消解', r'''
+SYN 洪泛这类攻击能成立，依赖一个假设：**攻击者在边界之外**。而这个假设正在失效：
+
+<figure class="fig">
+<svg viewBox="0 0 760 282" class="dg" role="img" aria-label="图 3：传统边界模型与零信任模型的信任假设对比">
+<text class="th" x="380" y="28" text-anchor="middle">信任的边界画在哪</text>
+<rect class="bg" x="30" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="195" y="74" text-anchor="middle">传统边界模型</text>
+<text class="ts" x="195" y="104" text-anchor="middle">外网不可信，内网可信</text>
+<text class="ts" x="195" y="128" text-anchor="middle">防护集中在边界那一道</text>
+<text class="ts" x="195" y="152" text-anchor="middle">进来之后基本畅通</text>
+<text class="ta" x="195" y="180" text-anchor="middle">一旦被突破，横向移动无阻</text>
+<rect class="bg" x="400" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="565" y="74" text-anchor="middle">零信任</text>
+<text class="ts" x="565" y="104" text-anchor="middle">不存在「可信的网络位置」</text>
+<text class="ts" x="565" y="128" text-anchor="middle">每次访问都验证身份与授权</text>
+<text class="ts" x="565" y="152" text-anchor="middle">服务之间也要双向认证</text>
+<text class="ta" x="565" y="180" text-anchor="middle">被突破一点，影响面也有限</text>
+<text class="ta" x="380" y="226" text-anchor="middle">推动这个转变的不是理念，是远程办公和云把边界变没了</text>
+<rect class="bg" x="40" y="240" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="257" text-anchor="middle" dominant-baseline="middle">员工在家、服务在云上，「内网」这个概念本身就不存在了</text>
+</svg>
+<figcaption>图 3：不是边界模型变差了，是它赖以成立的那个「内外」没有了</figcaption>
+</figure>
+
+落地时三件事缺一不可：
+
+```text
+身份      每个服务有自己的证书，不靠 IP 判断是谁
+授权      每次调用都查策略，而不是「在内网就放行」
+加密      服务之间的流量默认 mTLS，网络被监听也拿不到内容
+```
+
+**服务网格做的就是把这三件事从应用里抽出来**，放进 sidecar：应用照常发明文 HTTP，sidecar 负责加 mTLS、查策略、记审计。应用代码不用改，这是它能推广的关键。
+
+但有两个常被忽略的代价：
+
+- **证书的生命周期管理变成核心基础设施。** 几千个服务、证书有效期几小时，签发、轮换、吊销全部要自动化。这套东西挂了，整个集群的服务间调用全断——**它的可用性要求比业务系统还高**。
+- **调试变难。** 原来 tcpdump 抓一下就能看到请求，现在全是加密流量。要看内容只能在 sidecar 的访问日志里找，或者在应用侧打点。**可观测性要重新建一遍**，这部分工作量常常被低估。
+
+所以零信任的现实路径通常是渐进的：**先做身份和加密（技术上明确），再慢慢收紧授权策略（要和业务对齐，最费时间）**。一上来就想把所有策略都定死的项目，大多卡在第二步。
+''')
 )
 
 write(
@@ -347,20 +506,94 @@ write(
    '零信任不信任网络位置，每次访问都验证身份与设备并做最小权限授权；VPN 只负责加密接入。'),
   ('VPN 环境为什么容易大包不通？',
    '隧道封装减小有效 MTU；若 PMTUD 的 ICMP Too Big 被拦截，就会出现小包通大包卡。')],
- example=('检测 MTU 问题', '''```bash
-ip link show wg0 | grep mtu
-ping -M do -s 1372 10.0.0.1     # 逐步试探
-sudo tcpdump -i wg0 icmp        # 看是否有 fragment needed
+ example=('检测 MTU 问题', r'''
+隧道一层层套下来，MTU 是递减的：
+
+```text
+物理链路                           1500
+减 IP 头 20 + UDP 头 8             1472
+减 WireGuard 头 32                 1440   ← 隧道内的 MTU
+再跑一层 TCP（IP 20 + TCP 20）     1400   ← 应用能用的 MSS
 ```
 
-隧道接口 MTU 设为 1420 并启用 MSS Clamping 常能解决 TLS 握手卡住。'''),
- advanced=('密钥轮换与前向保密', '''前向保密（PFS）保证长期密钥泄露后，过去的会话仍不可解密。WireGuard 与 TLS 1.3 都提供 PFS。
+IPsec 更狠，ESP 加上认证和填充通常要 50 到 70 字节，隧道内 MTU 只剩 1400 左右。
 
-轮换要点：
+**检测方法还是二分 ping，但要在隧道内做：**
 
-- 预共享密钥要有明确有效期；
-- 轮换期间新旧密钥并存一小段时间；
-- 配置变更要可审计，避免"谁改了对端公钥"无从追溯。''')
+```bash
+# 隧道接口上测，-M do 禁止分片
+ping -M do -s 1412 -I wg0 10.8.0.1    # 1412 + 28 = 1440，应该通
+ping -M do -s 1413 -I wg0 10.8.0.1    # 应该报 Frag needed
+```
+
+**典型症状和前面物理层那一页说的一样**，但在 VPN 场景下更常见：
+
+```text
+ping 通、SSH 登录正常、小网页能打开
+但 git clone 卡住、大文件下载到几 MB 就停、HTTPS 握手偶尔失败
+```
+
+**修法有三个层次，从治标到治本：**
+
+```bash
+# 1 直接把隧道接口 MTU 调对
+ip link set wg0 mtu 1420
+
+# 2 在网关上钳制 MSS（最通用，对所有经过的 TCP 流量生效）
+iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN \
+  -o wg0 -j TCPMSS --clamp-mss-to-pmtu
+
+# 3 确保 ICMP「需要分片」能通过（让 PMTUD 自己工作）
+iptables -A INPUT -p icmp --icmp-type fragmentation-needed -j ACCEPT
+```
+
+**第三条最该做但最常被漏。** 很多人为了「安全」把 ICMP 全禁了，结果 PMTUD 彻底失灵——**而 PMTUD 失灵的表现恰恰是「大包静默消失」，查起来极其费劲**。
+'''),
+ advanced=('密钥轮换与前向保密', r'''
+前向保密的意思很具体：**今天的密钥泄露，不能解开昨天的流量**。
+
+<figure class="fig">
+<svg viewBox="0 0 760 272" class="dg" role="img" aria-label="图 3：有无前向保密时长期密钥泄露的影响范围">
+<text class="th" x="380" y="28" text-anchor="middle">长期密钥泄露，能解开多少历史流量</text>
+<rect class="b4" x="30" y="56" width="330" height="128" rx="10"/>
+<text class="th" x="195" y="78" text-anchor="middle">没有前向保密</text>
+<text class="ts" x="195" y="106" text-anchor="middle">会话密钥用服务器私钥加密传输</text>
+<text class="ts" x="195" y="130" text-anchor="middle">拿到私钥就能解开录下来的一切</text>
+<text class="ta" x="195" y="160" text-anchor="middle">影响范围：全部历史流量</text>
+<rect class="b2" x="400" y="56" width="330" height="128" rx="10"/>
+<text class="th" x="565" y="78" text-anchor="middle">有前向保密</text>
+<text class="ts" x="565" y="106" text-anchor="middle">每次握手临时协商一对密钥</text>
+<text class="ts" x="565" y="130" text-anchor="middle">用完即弃，私钥解不开</text>
+<text class="ta" x="565" y="160" text-anchor="middle">影响范围：只有未来的新连接</text>
+<text class="ta" x="380" y="206" text-anchor="middle">代价是每次握手多一次密钥交换计算</text>
+<rect class="bg" x="40" y="220" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="238" text-anchor="middle" dominant-baseline="middle">TLS 1.3 干脆删掉了所有不提供前向保密的密钥交换方式</text>
+<text class="ts" x="380" y="258" text-anchor="middle" dominant-baseline="middle">所以用上 1.3 就自动有了，不需要额外配置</text>
+</svg>
+<figcaption>图 3：攻击者可以先录下流量，等几年后再拿到私钥——这才是威胁模型</figcaption>
+</figure>
+
+**「先录后解」这个威胁模型听起来遥远，但它正在变得现实**：量子计算对现有公钥算法的威胁，意味着今天录下的流量可能在十年后被解开。这也是后量子密码迁移被推动的直接原因。
+
+前向保密只解决了一半问题，另一半是**会话票据**：
+
+```text
+TLS 会话恢复用的票据，是用一个长期的「票据密钥」加密的
+这个密钥如果几个月不换，拿到它就能解开这段时间所有恢复的会话
+→ 前向保密被票据破坏了
+```
+
+所以要配轮换：
+
+```nginx
+ssl_session_ticket_key /etc/nginx/ticket.key;   # 多机共享
+# 并用定时任务每小时生成新的、保留两三份旧的
+```
+
+**多机部署时这件事特别容易做错**：每台机器各自生成票据密钥，结果客户端在机器 A 拿的票据到机器 B 用不了，恢复率接近零，全部退回完整握手。**现象是「TLS 握手比预期慢很多」，而监控上一切正常。**
+
+VPN 这边同理。WireGuard 每两分钟重新协商一次会话密钥，IPsec 靠 IKE 的重协商周期——**这个周期要和「一次泄露能影响多久」直接对应着来设**。
+''')
 )
 
 write(
@@ -417,24 +650,96 @@ write(
    'iperf3 测路径承载上限，curl 的 time_connect/time_total 更接近真实业务请求体验。'),
   ('为什么指标要分层采集？',
    '只有分层才能定位丢包、重传或应用处理各自的问题，避免把锅甩给网络。')],
- example=('一次综合测量', '''```bash
-# 1. 路径吞吐
-iperf3 -c 10.0.0.5 -t 10 -P 4
+ example=('一次综合测量', r'''
+四个指标要分开测，因为它们的病因完全不同：
 
-# 2. 延迟分布（看 min/avg/max/mdev）
-ping -c 100 10.0.0.5
+```bash
+# 延迟与抖动：连续 ping，看最小、平均、最大和标准差
+ping -c 100 -i 0.2 target
+# rtt min/avg/max/mdev = 12.1/13.4/98.2/8.3 ms
+#                             ↑ 最大值远大于平均，说明有抖动
 
-# 3. 应用耗时分解
-curl -w 'dns=%{time_namelookup} connect=%{time_connect} ttfb=%{time_starttransfer} total=%{time_total}\\n' \\
-     -o /dev/null -s https://example.com
-```'''),
- advanced=('主动测量与被动观测', '''iperf3/ping 是主动测量，会往网络注入流量；被动观测（抓包、连接跟踪、应用日志）不打扰系统但覆盖面有限。
+# 带宽：双向各测一次
+iperf3 -c target -t 30          # 上行
+iperf3 -c target -t 30 -R       # 下行
 
-成熟方案是两者结合：
+# 丢包：ping 的统计行，或者 mtr 按跳看
+mtr -r -c 100 target
 
-- 被动指标发现异常；
-- 主动测量复现和定位；
-- 合成监控（synthetic monitoring）从用户视角定期探测关键链路。''')
+# 路径与每跳延迟
+mtr -r -c 100 target
+```
+
+**`mtr` 的输出要会读，这是最容易误判的地方：**
+
+```text
+HOST                 Loss%   Snt   Last   Avg  Best  Wrst StDev
+1. 192.168.1.1        0.0%   100    0.5   0.6   0.4   1.2   0.1
+2. 10.254.0.1        30.0%   100   12.1  12.4  11.8  15.2   0.6   ← 看起来丢 30%
+3. 1.1.1.1            0.0%   100   13.0  13.2  12.9  14.1   0.3   ← 但这里 0%
+```
+
+**第 2 跳显示 30% 丢包，第 3 跳却是 0%——这说明第 2 跳没有真的丢包。**
+
+原因是中间路由器对 ICMP TTL 超时响应做了限速（这是很常见的保护措施），它只是不愿意回复那么多探测包，但转发业务流量毫无问题。
+
+**判读规则只有一条：只看最后一跳的丢包率。** 中间某一跳丢包而后面不丢，一律是限速；只有「从某一跳开始，后面全都丢」才是真的有问题。
+
+四个指标和常见病因的对应：
+
+| 指标异常 | 典型原因 |
+| --- | --- |
+| 延迟高但稳定 | 物理距离、绕路 |
+| **延迟抖动大** | **队列排队，见下一页的 bufferbloat** |
+| 带宽低但延迟正常 | 窗口太小、限速、单流限制 |
+| 丢包 | 链路质量、拥塞、中间设备丢弃 |
+'''),
+ advanced=('主动测量与被动观测', r'''
+两类测量回答的是不同问题，互相替代不了：
+
+<figure class="fig">
+<svg viewBox="0 0 760 282" class="dg" role="img" aria-label="图 3：主动探测与被动观测各自能回答和不能回答的问题">
+<text class="th" x="380" y="28" text-anchor="middle">自己发包测，还是看真实流量</text>
+<rect class="bg" x="30" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="195" y="74" text-anchor="middle">主动测量</text>
+<text class="ts" x="195" y="104" text-anchor="middle">自己发探测包，比如 ping 和 iperf</text>
+<text class="ts" x="195" y="128" text-anchor="middle">随时能测，基线清楚</text>
+<text class="ts" x="195" y="152" text-anchor="middle">但测的是探测流量，不是业务流量</text>
+<text class="ta" x="195" y="180" text-anchor="middle">回答「链路现在好不好」</text>
+<rect class="bg" x="400" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="565" y="74" text-anchor="middle">被动观测</text>
+<text class="ts" x="565" y="104" text-anchor="middle">统计真实流量，比如抓包和流日志</text>
+<text class="ts" x="565" y="128" text-anchor="middle">反映用户真实体验</text>
+<text class="ts" x="565" y="152" text-anchor="middle">但没有流量时测不到任何东西</text>
+<text class="ta" x="565" y="180" text-anchor="middle">回答「用户现在体验如何」</text>
+<text class="ta" x="380" y="226" text-anchor="middle">ping 很好而用户说卡，几乎总是因为两者测的不是同一件事</text>
+<rect class="bg" x="40" y="240" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="257" text-anchor="middle" dominant-baseline="middle">小 ICMP 包走的是空队列，大 TCP 流会把队列排满</text>
+</svg>
+<figcaption>图 3：最后那句解释了八成的「监控全绿但用户在抱怨」</figcaption>
+</figure>
+
+**最后那句值得展开。** `ping` 发的是 64 字节的 ICMP，优先级可能还更高；而用户在下载大文件，把中间设备的队列填满了。两者走的是同一条链路，但**体验到的队列深度完全不同**。
+
+所以要测到用户的真实延迟，办法是**在有负载的时候测**：
+
+```bash
+# 一边跑满带宽，一边 ping，这才是用户的真实体感
+iperf3 -c target -t 60 &
+ping -c 60 target
+```
+
+对比空载和满载的延迟，差值就是排队延迟——**这个数才是 bufferbloat 的直接度量**。
+
+两类测量的分工：
+
+```text
+主动测量  → 做基线和告警。固定间隔探测，有历史曲线可比
+被动观测  → 做归因。出了问题去看真实流量的分布和异常
+```
+
+**只有主动没有被动，会出现「指标全绿但投诉不断」**；只有被动没有主动，流量低谷时的问题会被完全漏掉，而且没有基线可比。两者都要有，而且**要用同一套标识串起来**，这样才能把「某个探测异常」和「某批真实请求变慢」对应上。
+''')
 )
 
 write(
@@ -485,22 +790,108 @@ write(
    'AQM（CoDel/fq_codel）、CAKE、BBR 拥塞控制与适当限速整形。'),
   ('为什么数据中心短 RTT 场景 BDP 很小？',
    'RTT 极低时带宽×RTT 很小，瓶颈通常在 CPU 与系统调用而不是窗口。')],
- example=('验证 bufferbloat', '''```bash
-# 终端 1：打满上行/下行
-iperf3 -c server -t 30
+ example=('验证 bufferbloat', r'''
+一条命令就能看出有没有 bufferbloat：
 
-# 终端 2：同时看延迟
-ping -c 30 8.8.8.8
+```bash
+# 窗口 1：先测空载延迟
+ping -c 20 8.8.8.8
+# rtt min/avg/max = 12.1/12.4/13.0 ms
+
+# 窗口 2：打满上行
+iperf3 -c speedtest-server -t 60
+
+# 窗口 1：同时再测一次
+ping -c 20 8.8.8.8
+# rtt min/avg/max = 12.2/420.6/1180.3 ms      ← 涨了三十多倍
 ```
 
-若空闲 RTT 20 ms，负载期间升到 300 ms 以上，说明队列管理需要优化。'''),
- advanced=('队列管理与公平性', '''单一 FIFO 队列会让大流挤占小流。fq_codel 等方案先按流分类，再对每流用 CoDel 控制延迟：
+**空载 12 ms，满载 420 ms——多出来的 400 ms 全是排队。**
 
-- 短流（DNS、ACK）不会被长流拖住；
-- 延迟超阈值时主动丢包，促使发送方降速；
-- 对交互式业务体验提升明显。
+这个数算得出来：
 
-这也是现代路由器默认启用 SQM/fq_codel 的原因。''')
+```text
+上行带宽 10 Mbps，设备缓冲区 500 KB
+排空整个缓冲 = 500 KB × 8 / 10e6 = 0.4 秒
+```
+
+**缓冲区越大，延迟越糟。** 这就是「bloat」这个词的由来——厂商为了「不丢包」把缓冲做得很大，结果换来了巨大的排队延迟。
+
+**为什么大缓冲是错的？** 因为 TCP 靠丢包判断拥塞：
+
+```text
+缓冲小 → 队列一满就丢包 → TCP 立刻降速 → 队列保持短 → 延迟低
+缓冲大 → 队列堆了几百 KB 也不丢 → TCP 以为还能发 → 继续加速
+        → 队列更长，延迟暴涨，直到终于丢包才降速
+```
+
+**大缓冲把「拥塞信号」延迟了，于是 TCP 一直在过量发送。**
+
+解法是主动队列管理：
+
+```bash
+# 查看当前排队规则
+tc qdisc show dev eth0
+# 换成 fq_codel（多数新内核已是默认）
+tc qdisc replace dev eth0 root fq_codel
+```
+
+`fq_codel` 做两件事：**公平排队**（每条流一个队列，大流量不会挤死小流量）和 **CoDel**（监控包在队列里待了多久，超过 5 ms 就开始丢，主动给 TCP 发信号）。
+
+**它丢包丢得更早，但整体延迟低得多**——这是个很反直觉但正确的取舍。
+'''),
+ advanced=('队列管理与公平性', r'''
+队列算法要同时解决两个问题，而它们并不是一回事：
+
+<figure class="fig">
+<svg viewBox="0 0 760 276" class="dg" role="img" aria-label="图 3：单队列与公平队列在混合流量下的延迟表现">
+<text class="th" x="380" y="28" text-anchor="middle">一条下载流，能不能卡住所有人</text>
+<rect class="bg" x="30" y="52" width="330" height="146" rx="10"/>
+<text class="th" x="195" y="74" text-anchor="middle">单队列先进先出</text>
+<text class="ts" x="195" y="104" text-anchor="middle">下载流塞了 300 个包进队列</text>
+<text class="ts" x="195" y="128" text-anchor="middle">一个交互请求排在它们后面</text>
+<text class="ts" x="195" y="152" text-anchor="middle">要等 300 个包发完才轮到</text>
+<text class="ta" x="195" y="178" text-anchor="middle">延迟几百毫秒</text>
+<rect class="bg" x="400" y="52" width="330" height="146" rx="10"/>
+<text class="th" x="565" y="74" text-anchor="middle">公平队列</text>
+<text class="ts" x="565" y="104" text-anchor="middle">每条流各有一个队列</text>
+<text class="ts" x="565" y="128" text-anchor="middle">调度器在各队列之间轮转</text>
+<text class="ts" x="565" y="152" text-anchor="middle">交互请求只等自己队列里的</text>
+<text class="ta" x="565" y="178" text-anchor="middle">延迟几毫秒</text>
+<text class="ta" x="380" y="222" text-anchor="middle">公平队列解决「谁挤谁」，CoDel 解决「队列该多长」</text>
+<rect class="bg" x="40" y="236" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="253" text-anchor="middle" dominant-baseline="middle">fq_codel 把两者合在一起，所以它成了默认选择</text>
+</svg>
+<figcaption>图 3：两个问题正交，只解决一个都不够</figcaption>
+</figure>
+
+**两个问题是正交的，这一点很关键：**
+
+```text
+只做公平队列，不控队列长度
+  → 每条流都有自己的队列，但每个队列都排了几百个包
+  → 流之间公平了，但每条流的延迟都很糟
+
+只做 CoDel，不分队列
+  → 队列长度控制住了，延迟降下来
+  → 但下载流仍然和交互流挤在一个队列里，大流量照样影响小流量
+```
+
+所以 `fq_codel` 两件一起做，这也是它名字的由来。
+
+更新一些的 CAKE 在此基础上还加了：**整形**（可以设定一个略低于实际带宽的速率，把队列从运营商设备里拉回到自己可控的设备上）和**按主机公平**（不只按流公平，还按内网主机公平，防止一台机器开几百条连接抢光带宽）。
+
+**「略低于实际带宽」这一条很反直觉，但是整个家用网络优化的核心技巧**：
+
+```text
+实际上行 10 Mbps，整形设成 9.5 Mbps
+→ 瓶颈从运营商的大缓冲设备，挪到了自己的路由器上
+→ 现在队列在自己手里，可以用 fq_codel 管
+→ 牺牲 5% 带宽，换来延迟从几百毫秒降到十几毫秒
+```
+
+**这是一笔非常划算的交易**，而它成立的前提正是上一页那条：**缓冲区在谁手里，延迟就由谁决定。**
+''')
 )
 
 write(
@@ -556,19 +947,104 @@ write(
    '链路丢包、乱序或接收端处理慢；需结合时间戳与序号判断。'),
   ('抓包本身会带来什么影响？',
    '占用 CPU 与磁盘，并可能改变时序，使偶发问题难以复现。')],
- example=('判断连接为何失败', '''```text
-1. 客户端发 SYN → 是否有 SYN-ACK？
-   没有：防火墙/路由/主机问题
-2. 有 SYN-ACK → 客户端是否回 ACK？
-   没有：客户端应用或内核问题
-3. 服务端是否回 RST？
-   是：端口未监听或应用拒绝
-4. TLS 阶段是否完成 ClientHello/ServerHello？
-   否：证书、SNI、协议版本问题
-```'''),
- advanced=('旁路抓包与时间戳', '''在高速链路直连抓包会丢包，影响判断。可以用交换机端口镜像（SPAN）或网络分路器（TAP）旁路抓包。
+ example=('判断连接为何失败', r'''
+连接失败有三种包特征，抓一次就能分清：
 
-另外，确保抓包主机时间同步（NTP/PTP），否则跨设备关联日志会出现时间错位。分析双向流时，以包内序号和 ACK 为主，不要只依赖时间戳。''')
+```bash
+sudo tcpdump -ni any host 10.0.0.5 and port 8080 -c 20
+```
+
+**情况一：收到 RST**
+
+```text
+10:00:01 IP A.51234 > B.8080: Flags [S], seq 100
+10:00:01 IP B.8080 > A.51234: Flags [R.], seq 0, ack 101
+```
+
+对端明确拒绝：**端口没人监听**，或者有防火墙规则是 `REJECT`。失败很快，毫秒级。
+
+**情况二：SYN 发出去没有任何回应**
+
+```text
+10:00:01 IP A.51234 > B.8080: Flags [S], seq 100
+10:00:02 IP A.51234 > B.8080: Flags [S], seq 100      ← 重传
+10:00:04 IP A.51234 > B.8080: Flags [S], seq 100      ← 再重传
+```
+
+包被**静默丢弃**：防火墙 `DROP`、路由不通、或者对端半连接队列满了。失败很慢，要等几次重传超时（默认约 130 秒）。
+
+**情况三：收到 ICMP 不可达**
+
+```text
+10:00:01 IP A.51234 > B.8080: Flags [S], seq 100
+10:00:01 IP R > A: ICMP host 10.0.0.5 unreachable - admin prohibited
+```
+
+路径上某台设备明确告知不通，通常是路由器的 ACL。
+
+三者对照：
+
+| 现象 | 原因 | 失败速度 |
+| --- | --- | --- |
+| RST | 端口没监听，或 REJECT | 立即 |
+| 无响应，SYN 重传 | DROP，或路由不通 | 很慢，上百秒 |
+| ICMP 不可达 | 路径上被 ACL 挡 | 立即 |
+
+**「失败得快还是慢」本身就是一条线索**：秒级失败说明有人明确拒绝，长时间超时说明包掉进了黑洞——**后者更难查，因为没有任何一方留下记录**。
+'''),
+ advanced=('旁路抓包与时间戳', r'''
+抓包的位置和时间戳精度，决定了能测出什么：
+
+<figure class="fig">
+<svg viewBox="0 0 760 276" class="dg" role="img" aria-label="图 3：在不同位置抓包所能观察到的延迟段不同">
+<text class="th" x="380" y="28" text-anchor="middle">在哪里抓，决定了能看见哪一段</text>
+<rect class="b1" x="30" y="66" width="140" height="40" rx="8"/>
+<text class="ts" x="100" y="86" text-anchor="middle" dominant-baseline="middle">应用</text>
+<rect class="b2" x="190" y="66" width="140" height="40" rx="8"/>
+<text class="ts" x="260" y="86" text-anchor="middle" dominant-baseline="middle">内核协议栈</text>
+<rect class="b3" x="350" y="66" width="140" height="40" rx="8"/>
+<text class="ts" x="420" y="86" text-anchor="middle" dominant-baseline="middle">网卡</text>
+<rect class="b5" x="510" y="66" width="220" height="40" rx="8"/>
+<text class="ts" x="620" y="86" text-anchor="middle" dominant-baseline="middle">交换机镜像口</text>
+<line class="ld" x1="260" y1="106" x2="260" y2="132"/>
+<text class="ts" x="260" y="148" text-anchor="middle">tcpdump 在这里</text>
+<line class="ld" x1="620" y1="106" x2="620" y2="132"/>
+<text class="ts" x="620" y="148" text-anchor="middle">旁路抓包在这里</text>
+<text class="ta" x="380" y="186" text-anchor="middle">tcpdump 看不到网卡排队和驱动里的延迟，旁路看不到应用处理</text>
+<rect class="bg" x="40" y="200" width="680" height="62" rx="9"/>
+<text class="ts" x="380" y="218" text-anchor="middle" dominant-baseline="middle">tcpdump 的时间戳是内核打的，受软中断调度影响，精度到微秒</text>
+<text class="ts" x="380" y="238" text-anchor="middle" dominant-baseline="middle">网卡硬件时间戳精度到纳秒，但要网卡和驱动都支持</text>
+<text class="ts" x="380" y="258" text-anchor="middle" dominant-baseline="middle">两边抓的包对不上时，先怀疑时钟不同步而不是丢包</text>
+</svg>
+<figcaption>图 3：抓包点选错，测出来的延迟里会混进你不关心的那一段</figcaption>
+</figure>
+
+**「两边抓的包对不上」这件事值得单独说。** 在客户端和服务端各抓一次，想算单向延迟，但两台机器的时钟差了几毫秒——算出来的单向延迟可能是负数。
+
+```bash
+# 先确认时钟同步状态
+chronyc tracking      # 看 System time 的偏差
+# 或
+timedatectl status
+```
+
+**没有 PTP 级别的时钟同步，就不要试图算单向延迟**，只算 RTT（同一台机器上的两个时间戳相减，不受时钟偏差影响）。
+
+抓包本身的几个实用技巧：
+
+```bash
+# 1 只抓包头，省磁盘也省 CPU（默认会抓整包）
+tcpdump -ni eth0 -s 128 -w out.pcap
+
+# 2 环形文件，长时间抓不撑爆磁盘
+tcpdump -ni eth0 -C 100 -W 10 -w out.pcap      # 10 个 100 MB 文件轮转
+
+# 3 复杂过滤尽量写在 BPF 里，别抓下来再过滤
+tcpdump -ni eth0 'tcp[tcpflags] & (tcp-syn|tcp-rst) != 0'
+```
+
+**第三条在高流量机器上是必须的。** BPF 过滤在内核里做，不匹配的包根本不会拷到用户态；抓下来再用 Wireshark 过滤，等于让机器多承担几个 Gbps 的拷贝——**而这本身就可能让你要查的那个性能问题变得更严重**。
+''')
 )
 
 print('security + perf done')

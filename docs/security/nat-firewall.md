@@ -107,12 +107,57 @@ UDP 打洞的前提是：A 通过第三方（STUN 服务器）得知 B 的外部
 ## 例子：查看 NAT 映射
 
 ```bash
-conntrack -L -n | grep 192.168.1.23
-# tcp 6 431999 ESTABLISHED src=192.168.1.23 dst=8.8.8.8 sport=51234 dport=443 # src=8.8.8.8 dst=203.0.113.5 dport=51234 sport=443
-
+# 看当前连接跟踪表
+conntrack -L | head
+# 看表项数和上限
 cat /proc/sys/net/netfilter/nf_conntrack_count
 cat /proc/sys/net/netfilter/nf_conntrack_max
 ```
+
+```text
+tcp 6 431999 ESTABLISHED src=10.0.0.5 dst=1.1.1.1 sport=51234 dport=443 \
+    [UNREPLIED] src=1.1.1.1 dst=203.0.113.9 sport=443 dport=51234 mark=0 use=1
+    ↑ 第一组是原始方向，第二组是回包要匹配的方向
+```
+
+**表项数是有上限的，而且撞上去的症状很突然：**
+
+```text
+nf_conntrack_max 默认 262144（随内存大小变）
+每个表项约 300 字节 → 满表约 75 MB
+
+表满之后：新连接被直接丢弃
+dmesg 里出现 "nf_conntrack: table full, dropping packet"
+```
+
+**现象是「新连接建不上，已有连接正常」**——这个特征很有辨识度，因为大多数网络故障是两者一起坏。
+
+算一下什么时候会满：
+
+```text
+每秒 5000 个新连接，TCP ESTABLISHED 超时 5 天（默认 432000 秒）
+显然撑不住，但多数连接会正常关闭，进入 TIME_WAIT 只留 120 秒
+实际占用 ≈ 5000 × 120 = 60 万
+```
+
+**60 万超过了默认的 26 万。** 两个方向处理：
+
+```bash
+# 加大上限（内存够的话）
+sysctl -w net.netfilter.nf_conntrack_max=1048576
+
+# 缩短已关闭连接的跟踪时间
+sysctl -w net.netfilter.nf_conntrack_tcp_timeout_time_wait=30
+```
+
+更根本的做法是**让不需要跟踪的流量绕过 conntrack**：
+
+```bash
+# 对某些流量打 NOTRACK，比如纯转发的内网流量
+iptables -t raw -A PREROUTING -s 10.0.0.0/8 -d 10.0.0.0/8 -j NOTRACK
+```
+
+**这条在高流量网关上收益很大**——conntrack 的开销不只是内存，每个包都要查表。
 
 ## 深化：conntrack 超时与长连接
 
@@ -125,13 +170,50 @@ cat /proc/sys/net/netfilter/nf_conntrack_max
 
 ## 进阶：NAT 对应用协议的影响
 
-有些协议在载荷里携带 IP 与端口（如 FTP、SIP），普通 NAT 改了首部却没改载荷，导致连接失败。
+NAT 改的是地址和端口，但有些协议把地址写在了载荷里：
 
-需要应用层网关（ALG）帮忙改写，但 ALG 常引入安全问题。现代协议更倾向：
+<figure class="fig">
+<svg viewBox="0 0 760 276" class="dg" role="img" aria-label="图 3：协议把地址写进载荷时 NAT 会改不全">
+<text class="th" x="380" y="28" text-anchor="middle">NAT 只改包头，改不到载荷里的地址</text>
+<rect class="b2" x="30" y="66" width="200" height="44" rx="8"/>
+<text class="ts" x="130" y="82" text-anchor="middle" dominant-baseline="middle">内网主机</text>
+<text class="ts" x="130" y="100" text-anchor="middle" dominant-baseline="middle">10.0.0.5</text>
+<line class="l" x1="230" y1="88" x2="258" y2="88" marker-end="url(#arr)"/>
+<rect class="b3" x="260" y="66" width="200" height="44" rx="8"/>
+<text class="ts" x="360" y="82" text-anchor="middle" dominant-baseline="middle">NAT 网关</text>
+<text class="ts" x="360" y="100" text-anchor="middle" dominant-baseline="middle">包头改成 203.0.113.9</text>
+<line class="l" x1="460" y1="88" x2="488" y2="88" marker-end="url(#arr)"/>
+<rect class="b4" x="490" y="66" width="240" height="44" rx="8"/>
+<text class="ts" x="610" y="82" text-anchor="middle" dominant-baseline="middle">对端收到</text>
+<text class="ts" x="610" y="100" text-anchor="middle" dominant-baseline="middle">载荷里还写着 10.0.0.5</text>
+<text class="ta" x="380" y="146" text-anchor="middle">对端按载荷里的地址回连，当然连不上</text>
+<rect class="bg" x="40" y="162" width="680" height="100" rx="9"/>
+<text class="th" x="380" y="182" text-anchor="middle">受影响的典型协议</text>
+<text class="ts" x="380" y="206" text-anchor="middle">FTP 主动模式：PORT 命令里带的是内网地址和端口</text>
+<text class="ts" x="380" y="228" text-anchor="middle">SIP 与 RTP：信令里协商的媒体地址同样是内网的</text>
+<text class="ts" x="380" y="250" text-anchor="middle">所以要靠 ALG 去改载荷，或者让应用自己处理</text>
+</svg>
+<figcaption>图 3：把地址写进载荷的协议，都是在 NAT 普及之前设计的</figcaption>
+</figure>
 
-- 用 STUN/TURN/ICE 明确处理 NAT 穿透；
-- 用 TLS 加密后由代理统一处理；
-- 避免把地址信息写进载荷。
+两类解法，各有各的问题：
+
+**一、ALG（应用层网关）。** 让 NAT 设备认识这些协议，连载荷一起改。`nf_conntrack_ftp`、`nf_conntrack_sip` 就是干这个的。
+
+```text
+优点：应用无感知
+缺点：加密之后就失效了（看不到载荷）
+      而且 ALG 本身是常见的漏洞来源，很多环境干脆禁用
+```
+
+**二、让应用自己发现公网地址。** STUN 协议就是为此而生：客户端问一个外部服务器「你看到的我的地址是什么」，然后把那个地址写进信令。
+
+```text
+优点：不依赖中间设备，加密下也能用
+缺点：对称型 NAT 下失效（不同目标用不同映射），要退回 TURN 中继
+```
+
+**WebRTC 的 ICE 框架把这两条路都走了一遍**：先试直连，不行试 STUN 打洞，再不行走 TURN 中继。三级降级，每一级成功率更高但成本也更高——**而这一整套复杂度，根源就是上图那个「载荷里的地址改不了」**。
 
 ## 常见坑
 

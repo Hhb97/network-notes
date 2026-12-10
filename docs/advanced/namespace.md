@@ -116,13 +116,48 @@ Service 的 ClusterIP 仍要经 NAT 或 eBPF 负载均衡。
 
 ## 例子：进容器命名空间抓包
 
+容器里通常没有 `tcpdump`，装一个又会污染镜像。正确做法是**在宿主机上进它的网络命名空间**：
+
 ```bash
-PID=$(docker inspect -f '{{.State.Pid}}' mycontainer)
-nsenter -t $PID -n ip addr
-nsenter -t $PID -n tcpdump -i eth0 -nn port 80
+# 1 拿到容器的主进程 PID
+PID=$(docker inspect -f '{{.State.Pid}}' my-container)
+
+# 2 用宿主机的 tcpdump，在容器的网络命名空间里抓
+sudo nsenter -t $PID -n tcpdump -i eth0 -nn port 8080
 ```
 
-在宿主与容器两侧同时抓包，能判断丢包发生在 veth 之前还是之后。
+**关键是 `-n` 只进网络命名空间，不进挂载命名空间**——所以用的是宿主机的文件系统和二进制，容器里有没有 tcpdump 完全无关。
+
+Kubernetes 下同理：
+
+```bash
+PID=$(crictl inspect --output go-template \
+      --template '{{.info.pid}}' $CONTAINER_ID)
+sudo nsenter -t $PID -n tcpdump -i eth0 -nn -w /tmp/pod.pcap
+```
+
+**其他几个常用的命名空间内命令：**
+
+```bash
+nsenter -t $PID -n ip addr          # 容器看到的网卡和地址
+nsenter -t $PID -n ss -tanp         # 容器里的连接
+nsenter -t $PID -n iptables -L -n   # 容器自己的规则（如果有）
+nsenter -t $PID -n ip route         # 容器的路由表
+```
+
+还有一个更省事的办法，**从宿主机直接找到容器的 veth**：
+
+```bash
+# 容器内看 eth0 的 iflink
+nsenter -t $PID -n cat /sys/class/net/eth0/iflink
+# 输出比如 42
+
+# 宿主机上找 ifindex 为 42 的网卡
+ip link | grep '^42:'
+# 42: vethabc123@if41 ...
+```
+
+**找到之后就可以在宿主机上直接 `tcpdump -i vethabc123`**，连 `nsenter` 都省了。这在需要长时间抓包、或者容器会反复重启的场景下更稳——**veth 的名字在容器生命周期内不变，而 PID 会变。**
 
 ## 深化：排查要从命名空间内开始
 
@@ -135,9 +170,58 @@ nsenter -t $PID -n tcpdump -i eth0 -nn port 80
 
 ## 进阶：iptables 与 eBPF 路径
 
-传统 kube-proxy 用 iptables/IPVS 实现 Service 负载均衡，规则数量随 Service 增长，匹配成本上升。
+容器网络的转发路径，不同实现差别很大，而这直接影响规模上限：
 
-eBPF 方案（Cilium 等）在内核钩子里直接查 map，性能更好、连接 tracked 更灵活。但复杂度转移到内核版本、BPF 程序与可观测性上。选择时要评估团队能力与排障工具链。
+<figure class="fig">
+<svg viewBox="0 0 760 282" class="dg" role="img" aria-label="图 3：iptables 链式匹配与 eBPF 哈希查找在规模上的差异">
+<text class="th" x="380" y="28" text-anchor="middle">服务数量涨上去之后，差别才显出来</text>
+<rect class="bg" x="30" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="195" y="74" text-anchor="middle">iptables 模式</text>
+<text class="ts" x="195" y="104" text-anchor="middle">每个服务每个后端一条规则</text>
+<text class="ts" x="195" y="128" text-anchor="middle">匹配是顺着链一条条往下走</text>
+<text class="ts" x="195" y="152" text-anchor="middle">规则数线性增长，延迟跟着涨</text>
+<text class="ta" x="195" y="180" text-anchor="middle">几千个服务就有几万条规则</text>
+<rect class="bg" x="400" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="565" y="74" text-anchor="middle">eBPF 模式</text>
+<text class="ts" x="565" y="104" text-anchor="middle">服务和后端放在哈希表里</text>
+<text class="ts" x="565" y="128" text-anchor="middle">一次查表就定位</text>
+<text class="ts" x="565" y="152" text-anchor="middle">规模增长不影响单次查找</text>
+<text class="ta" x="565" y="180" text-anchor="middle">还能绕过一部分协议栈</text>
+<text class="ta" x="380" y="226" text-anchor="middle">小集群两者没区别，大集群差的不只是延迟，还有规则下发时间</text>
+<rect class="bg" x="40" y="240" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="257" text-anchor="middle" dominant-baseline="middle">几万条 iptables 规则全量刷新一次要几秒，期间转发会抖动</text>
+</svg>
+<figcaption>图 3：最后那句往往比转发延迟本身更致命</figcaption>
+</figure>
+
+**「规则下发时间」这件事值得单独讲。** iptables 的更新不是增量的——改一条规则，整张表要重新加载。规则到几万条时：
+
+```text
+一次全量刷新       几秒
+Pod 频繁扩缩容     刷新排队，新 Pod 的流量要等好几秒才通
+症状               「扩容了但新实例收不到流量」
+```
+
+三种模式的对比：
+
+| 模式 | 查找复杂度 | 更新代价 | 适用规模 |
+| --- | --- | --- | --- |
+| iptables | 线性 | 全量刷新 | 几百个服务以内 |
+| **IPVS** | **哈希，常数** | **增量更新** | **几千个服务** |
+| eBPF | 哈希，常数 | 增量更新 map | 更大，且路径更短 |
+
+**IPVS 是最容易切换的中间选项**：kube-proxy 改个启动参数就行，不用换 CNI。它解决了上面两个问题的大部分，代价很小。
+
+eBPF 模式（比如 Cilium 的 kube-proxy replacement）额外的优势是**路径更短**：
+
+```text
+传统路径   网卡 → 协议栈 → iptables → 路由 → veth → 容器协议栈
+eBPF 路径  网卡 → eBPF 程序直接改写目标并重定向 → 容器
+```
+
+**省掉的是宿主机侧的一整段协议栈处理。** 在东西向流量很大的集群里，这部分 CPU 占比能到个位数百分点——不算惊人，但对高密度部署是实打实的省。
+
+**代价是调试变难**：`iptables -L` 看不到任何东西，排查要用 `cilium monitor` 这类专用工具，而且内核版本要求高。**这是又一次「性能换可观测性」的取舍**，和前面 XDP 那一页是同一个权衡。
 
 ## 常见坑
 

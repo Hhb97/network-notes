@@ -105,15 +105,37 @@ rdisc6 eth0
 
 ## 例子：常用命令
 
-```bash
-ip -6 addr show
-ip -6 route show
-ping6 2001:4860:4860::8888
-dig AAAA example.com
+IPv6 地址一眼认出属于哪一类：
 
-# 链路本地地址必须指定接口
-ping6 fe80::1%eth0
+```text
+2001:db8::/32      全球单播（2000::/3 都是），相当于 IPv4 公网地址
+fe80::/10          链路本地，每个接口自动有一个，只在本链路有效
+fc00::/7           唯一本地地址 ULA，相当于 IPv4 的私网
+ff00::/8           组播，IPv6 没有广播，全部用组播代替
+::1/128            环回，相当于 127.0.0.1
 ```
+
+常用命令：
+
+```bash
+ip -6 addr show                        # 看本机 IPv6 地址
+ip -6 route show                       # 看 IPv6 路由
+ping6 -c3 2001:4860:4860::8888         # 测连通
+ip -6 neigh show                       # 邻居表，相当于 ARP 表
+traceroute6 ipv6.google.com
+```
+
+**一个接口通常同时有好几个 IPv6 地址**，这和 IPv4 很不一样：
+
+```text
+inet6 2001:db8:1::a1b2/64 scope global dynamic        # SLAAC 自动配的
+inet6 2001:db8:1::f00d/64 scope global temporary      # 隐私扩展临时地址
+inet6 fe80::1234:5678/64 scope link                   # 链路本地，必有
+```
+
+**第二个「临时地址」是隐私扩展**（RFC 4941）：如果地址后 64 位总是由 MAC 推导出来，那么同一台设备换到任何网络都能被追踪。临时地址每隔一段时间（通常一天）换一个，用于主动发起的连接。
+
+这带来一个很实际的运维影响：**服务端看到的客户端 IPv6 地址会变**，所以基于 IP 的限流、白名单、会话绑定在 IPv6 下不可靠。通常要退一步，**按 /64 前缀**来做——因为一个终端的所有临时地址都在同一个 /64 里。
 
 ## 深化：防火墙策略要同步
 
@@ -126,13 +148,51 @@ ping6 fe80::1%eth0
 
 ## 进阶：IPv6 的安全模型变化
 
-IPv6 地址空间巨大，端口扫描变得不现实，但这不等于更安全：
+IPv6 最大的安全变化不是协议本身，是没有了 NAT：
 
-- 全球单播地址暴露在互联网上，需要主机防火墙；
-- 扩展头可能被用于规避防火墙规则，需支持完整解析；
-- RA 欺骗可让主机把流量发到伪造路由器，需 RA Guard 防护。
+<figure class="fig">
+<svg viewBox="0 0 760 282" class="dg" role="img" aria-label="图 3：IPv4 的 NAT 隐式防火墙在 IPv6 下不再存在">
+<text class="th" x="380" y="28" text-anchor="middle">NAT 曾经顺便当了一道墙</text>
+<rect class="bg" x="30" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="195" y="74" text-anchor="middle">IPv4 加 NAT</text>
+<text class="ts" x="195" y="104" text-anchor="middle">内网地址外部不可达</text>
+<text class="ts" x="195" y="128" text-anchor="middle">没有映射表项就进不来</text>
+<text class="ts" x="195" y="152" text-anchor="middle">入站默认被挡</text>
+<text class="ta" x="195" y="180" text-anchor="middle">安全是副作用，不是设计目标</text>
+<rect class="bg" x="400" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="565" y="74" text-anchor="middle">IPv6 端到端</text>
+<text class="ts" x="565" y="104" text-anchor="middle">每台设备都有全球可达地址</text>
+<text class="ts" x="565" y="128" text-anchor="middle">没有映射表这一层</text>
+<text class="ts" x="565" y="152" text-anchor="middle">入站默认可达</text>
+<text class="ta" x="565" y="180" text-anchor="middle">必须显式配防火墙</text>
+<text class="ta" x="380" y="226" text-anchor="middle">很多人以为「内网地址」本身就是保护，换到 IPv6 就裸奔了</text>
+<rect class="bg" x="40" y="240" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="257" text-anchor="middle" dominant-baseline="middle">所以 IPv6 部署的第一件事是配入站默认拒绝，而不是配地址</text>
+</svg>
+<figcaption>图 3：失去的不是安全机制，是一个一直被误当成安全机制的副作用</figcaption>
+</figure>
 
-把 IPv6 当成「另一套需要同等防护的网络」，而不是天然安全的网络。
+**「NAT 不是防火墙」这句话在 IPv4 时代是学术争论，到 IPv6 就变成了实际事故。** 一台配置里写着 `0.0.0.0` 只绑内网的服务，开了 IPv6 之后可能监听在 `::`，于是直接暴露在公网上——而管理员完全不知道。
+
+几个具体的检查项：
+
+```bash
+# 1 看有没有服务意外监听在 IPv6 全地址
+ss -tlnp | grep ':::'
+
+# 2 确认 IPv6 防火墙规则存在（很多人只配了 iptables，忘了 ip6tables）
+ip6tables -L INPUT -n -v
+
+# 3 看默认策略
+ip6tables -P INPUT DROP
+```
+
+**第二条是最常见的疏漏。** `iptables` 和 `ip6tables` 是两套独立的规则，配了前者不等于配了后者。用 `nftables` 或 `firewalld` 能统一管理，但老系统上这两套分开的情况很普遍。
+
+另外两个变化也值得知道：
+
+- **扫描变难了。** 一个 /64 子网有 1.8e19 个地址，暴力扫描不现实。所以攻击者转向别的途径：DNS 枚举、证书透明日志、NDP 组播。**「扫不到」不等于「找不到」。**
+- **ICMPv6 不能全禁。** IPv4 时代很多人直接丢弃所有 ICMP，在 IPv6 下这会直接断网——邻居发现、路由器通告、PMTUD 全靠它。**必须按类型放行**，这是迁移时最常踩的一脚。
 
 ## 常见坑
 

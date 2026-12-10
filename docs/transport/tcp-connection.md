@@ -115,14 +115,45 @@ sysctl net.ipv4.tcp_syncookies
 
 ## 例子：用 ss 看状态
 
+短连接服务最常见的问题，用一条命令就能看出来：
+
 ```bash
-ss -tan state established | wc -l
-ss -tan state time-wait | wc -l
-ss -tan state close-wait | wc -l
-ss -tan state syn-recv | wc -l
+ss -tan | awk '{print $1}' | sort | uniq -c | sort -rn
 ```
 
-一台正常服务上 CLOSE_WAIT 应接近 0；SYN_RECV 突然暴涨要查攻击或回程路径。
+```text
+  58234 TIME-WAIT
+    412 ESTAB
+     23 LISTEN
+```
+
+**五万八千个 TIME_WAIT，这个数是算得出来的：**
+
+```text
+Linux 的 2MSL 固定为 60 秒
+主动关闭方每秒关 1000 条连接
+TIME_WAIT 数量 ≈ 1000 × 60 = 60000
+```
+
+为什么是问题？因为本地端口有限：
+
+```text
+cat /proc/sys/net/ipv4/ip_local_port_range
+32768   60999            可用端口 28232 个
+```
+
+**对同一个目标 IP 和端口，并发出站连接的上限就是 28232。** 按上面的速率，28 秒就会耗尽，之后 `connect` 直接报「地址已在使用」。
+
+四种处理，按推荐顺序：
+
+| 做法 | 效果 | 注意 |
+| --- | --- | --- |
+| **改用长连接** | 根本解决，TIME_WAIT 趋近于零 | 要连接池 |
+| 扩大端口范围 | 从 28232 提到约 6 万 | 只是把时间翻倍 |
+| 开 `tcp_tw_reuse` | 复用 TIME_WAIT 的端口建新连接 | **只对出站有效**，且依赖时间戳 |
+| 开 `tcp_tw_recycle` | — | **已从内核移除**，在 NAT 后会丢连接 |
+
+**第一行才是解法，后面三行都是缓解。** TIME_WAIT 存在是有理由的——它要等足够久，确保网络里不会有上一条连接的迟到包被新连接误收。粗暴关掉它，换来的是极低概率但会真实发生的数据错乱。
 
 ## 深化：四种异常状态各指向什么问题
 
@@ -136,9 +167,40 @@ ss -tan state syn-recv | wc -l
 
 ## 进阶：同时打开与同时关闭
 
-TCP 支持双方同时发起 SYN（同时打开）与同时发送 FIN（同时关闭），状态转移路径与常规不同，最终都能到 ESTABLISHED 或 CLOSED。
+TIME_WAIT 为什么非要等 60 秒，看它防的那两件事：
 
-理解这些边界情况的意义在于：状态机是**对称性设计**，不是为某一端写死的流程。排查工具里的异常状态（如 SYN_RECV 长期停留）往往就是某一侧没有按预期推进状态。
+<figure class="fig">
+<svg viewBox="0 0 760 276" class="dg" role="img" aria-label="图 3：TIME_WAIT 状态防止的两种问题">
+<text class="th" x="380" y="28" text-anchor="middle">TIME_WAIT 不是浪费，它在防两件事</text>
+<rect class="bg" x="30" y="52" width="330" height="140" rx="10"/>
+<text class="th" x="195" y="74" text-anchor="middle">防旧包串到新连接</text>
+<text class="ts" x="195" y="104" text-anchor="middle">上一条连接的迟到包还在网络里</text>
+<text class="ts" x="195" y="128" text-anchor="middle">同样的五元组立刻被复用</text>
+<text class="ts" x="195" y="152" text-anchor="middle">新连接会收到旧数据</text>
+<text class="ta" x="195" y="178" text-anchor="middle">这是数据错乱，不是丢包</text>
+<rect class="bg" x="400" y="52" width="330" height="140" rx="10"/>
+<text class="th" x="565" y="74" text-anchor="middle">保证对端能正常关闭</text>
+<text class="ts" x="565" y="104" text-anchor="middle">最后那个 ACK 如果丢了</text>
+<text class="ts" x="565" y="128" text-anchor="middle">对端会重发 FIN</text>
+<text class="ts" x="565" y="152" text-anchor="middle">这边还在，才能再回一个 ACK</text>
+<text class="ta" x="565" y="178" text-anchor="middle">否则对端收到 RST</text>
+<text class="ta" x="380" y="216" text-anchor="middle">两件事都要求「等到网络里不可能还有旧包」，这就是 2MSL</text>
+<rect class="bg" x="40" y="230" width="680" height="40" rx="9"/>
+<text class="ts" x="380" y="248" text-anchor="middle" dominant-baseline="middle">谁主动关闭谁进 TIME_WAIT，所以这是个可以挪的负担</text>
+<text class="ts" x="380" y="264" text-anchor="middle" dominant-baseline="middle">让客户端主动关，服务端就不会堆积</text>
+</svg>
+<figcaption>图 3：最后那句是实际工程里最有用的一条——负担可以转移</figcaption>
+</figure>
+
+**「谁主动关谁承担」这一条，是很多架构决策的隐藏理由。** HTTP/1.1 的 `Connection: close` 由谁发出，决定了 TIME_WAIT 堆在客户端还是服务端；Nginx 默认让客户端先关，就是为了把这个负担推出去。
+
+两个相关的边缘情况也值得知道：
+
+**同时打开。** 两端几乎同时发 SYN，都收到对方的 SYN 后各自回 SYN+ACK，最终建立**一条**连接（不是两条）。这在 P2P 打洞里是真实用到的技巧——双方同时向对方发 SYN，就能穿过两边的 NAT。
+
+**同时关闭。** 两端同时发 FIN，都进入 CLOSING 状态，再各自收到对方的 ACK 后进 TIME_WAIT。**结果是两端都要等 60 秒**，比正常关闭多一个 TIME_WAIT。
+
+这两种状态在正常业务里很罕见，但在抓包时看到 `CLOSING` 或者两端都有 TIME_WAIT，就该想到是它们——**而不是去怀疑内核有 bug**。
 
 ## 常见坑
 

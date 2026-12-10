@@ -146,15 +146,82 @@ write(
    '握手前的数据可能被攻击者重放，因此只适合幂等请求。'),
   ('QUIC 部署中常见的网络问题是什么？',
    'UDP 443 被防火墙限制、运营商对 UDP 限速，以及负载均衡不识别 Connection ID。')],
- example=('观察 HTTP/3', r'''```bash
-curl --http3 -v https://example.com 2>&1 | grep -i "quic\|http/3"
-# 或浏览器 DevTools Network 列查看 Protocol: h3
+ example=('观察 HTTP/3', r'''
+```bash
+# 确认协商上了 HTTP/3
+curl -v --http3 https://example.com/ 2>&1 | grep -E 'ALPN|HTTP/3'
+
+# 看服务端有没有广告 HTTP/3
+curl -sI https://example.com/ | grep -i alt-svc
+# alt-svc: h3=":443"; ma=86400
 ```
 
-若看不到 h3，先确认服务端开启 QUIC、客户端支持，并确认 UDP 443 可达。'''),
- advanced=('丢包恢复的差异', '''TCP 用序号标识数据，重传包的序号与原始包相同，于是产生「重传歧义」：收到 ACK 时无法判断它确认的是原始包还是重传包，RTT 样本因此不可靠（TCP 的应对是 Karn 算法——直接丢弃重传报文的 RTT 样本）。
+**`Alt-Svc` 是 HTTP/3 的发现机制**：第一次仍然走 HTTP/2，服务端在响应头里说「我也支持 h3，端口 443，记住 24 小时」，浏览器下次才用 QUIC 连。所以**第一次访问永远不是 HTTP/3**。
 
-QUIC 使用单调递增的 Packet Number，重传数据放在新包里，并保留原 Frame 的流偏移。这样接收端能准确区分原始传输与重传，RTT 估计更可靠。''')
+抓包看到的样子和 TCP 完全不同：
+
+```text
+IP A.51234 > B.443: UDP, length 1252      ← Initial 包，里面是 TLS ClientHello
+IP B.443 > A.51234: UDP, length 1252      ← 服务端的握手
+IP A.51234 > B.443: UDP, length 1200      ← 已经可以带数据了
+```
+
+**没有三次握手，因为传输层握手和 TLS 握手合并了。** 这就是 QUIC 比「TCP + TLS 1.3」少一个 RTT 的来源。
+
+那个 1252 字节也不是随便定的：
+
+```text
+IPv6 最小 MTU 1280
+减 IPv6 头 40 + UDP 头 8 = 1232
+QUIC 规范要求 Initial 包至少 1200 字节（防放大攻击）
+实现上常见 1200 到 1252
+```
+
+**「至少 1200」是为了防反射放大**：要求客户端的第一个包足够大，服务端的响应就不会比请求大太多，攻击者没法拿它当放大器。**这是把安全要求直接写进了包大小**，很少见但很有效。
+'''),
+ advanced=('丢包恢复的差异', r'''
+QUIC 相对 TCP 最实在的改进，是队头阻塞的范围：
+
+<figure class="fig">
+<svg viewBox="0 0 760 282" class="dg" role="img" aria-label="图 3：一个包丢失时 TCP 与 QUIC 受影响的流数量不同">
+<text class="th" x="380" y="28" text-anchor="middle">丢一个包，卡住几条流</text>
+<rect class="bg" x="30" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="195" y="74" text-anchor="middle">HTTP/2 跑在 TCP 上</text>
+<text class="ts" x="195" y="104" text-anchor="middle">多条流复用一个 TCP 字节流</text>
+<text class="ts" x="195" y="128" text-anchor="middle">丢一个包，TCP 要按序交付</text>
+<text class="ts" x="195" y="152" text-anchor="middle">所有流一起等那次重传</text>
+<text class="ta" x="195" y="180" text-anchor="middle">50 条流全卡一个 RTT</text>
+<rect class="bg" x="400" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="565" y="74" text-anchor="middle">HTTP/3 跑在 QUIC 上</text>
+<text class="ts" x="565" y="104" text-anchor="middle">每条流独立编号和确认</text>
+<text class="ts" x="565" y="128" text-anchor="middle">丢的包只属于某一条流</text>
+<text class="ts" x="565" y="152" text-anchor="middle">其余流照常交付</text>
+<text class="ta" x="565" y="180" text-anchor="middle">只有 1 条流卡住</text>
+<text class="ta" x="380" y="226" text-anchor="middle">丢包率越高，这个差别越明显，弱网下尤其</text>
+<rect class="bg" x="40" y="240" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="257" text-anchor="middle" dominant-baseline="middle">TCP 的「按序交付」是优点，但在多路复用下变成了负担</text>
+</svg>
+<figcaption>图 3：问题不在 TCP 做错了什么，在于它的保证比 HTTP/2 需要的更强</figcaption>
+</figure>
+
+**这是一个很典型的「抽象泄漏」**：HTTP/2 想要的是「多条独立的流」，而 TCP 提供的是「一条有序的字节流」。把前者架在后者上，TCP 的有序性就变成了跨流的强制同步。
+
+算一下影响有多大：
+
+```text
+丢包率 1%，一个页面 50 个资源
+HTTP/2：任何一个包丢了，全部 50 条流等一个 RTT
+        50 个资源平均分 100 个包，丢 1 个的概率很高
+HTTP/3：只有那一条流的那个资源晚到
+```
+
+弱网（丢包 2% 到 5%）下，实测首屏时间能差三四成。而在丢包接近 0 的内网里，两者几乎没区别——**这也是 HTTP/3 在公网 CDN 上收益明显、在机房内部收益很小的原因**。
+
+QUIC 还顺带解决了另外两件事：
+
+- **连接迁移。** 连接身份是 Connection ID 而不是五元组，手机从 WiFi 切蜂窝、IP 变了，连接不断。TCP 做不到这一点。
+- **拥塞控制在用户态。** 换算法不用等内核升级，服务端自己就能部署新算法。代价是 CPU 开销比内核态 TCP 高一截——**这是 QUIC 目前最主要的成本**。
+''')
 )
 
 write(
@@ -208,16 +275,98 @@ write(
    'minRTT（低延迟优先）、round-robin（带宽聚合）与 redundant（冗余重传）。'),
   ('MPTCP 部署的主要限制是什么？',
    '需要内核与应用支持，中间设备与 NAT 可能不兼容，移动端还有电量限制。')],
- example=('Linux 开启 MPTCP', '''```bash
-sysctl net.mptcp.enabled=1
-ip mptcp limits set subflows 2 add_addr_accepted 2
-ip mptcp endpoint add 192.168.1.20 dev wlan0 signal
-ip mptcp endpoint add 10.0.0.5 dev cellular0 subflow
-ss -M
-```'''),
- advanced=('与链路聚合的区别', '''链路聚合（LACP）在二层把多条物理链路绑成一条逻辑链路，哈希通常按流进行，单条流不会跨链路拆分。
+ example=('Linux 开启 MPTCP', r'''
+```bash
+# 1 内核支持检查（需要 5.6 以上）
+sysctl net.mptcp.enabled                 # 应为 1
 
-MPTCP 在传输层拆分**同一条流**，能更细粒度利用多路径，但也更复杂。两者可共存：数据中心内部用 LACP，终端多网卡场景用 MPTCP。''')
+# 2 把两条链路都标成可用
+ip mptcp endpoint add 192.168.1.100 dev eth0 signal
+ip mptcp endpoint add 10.20.0.50  dev wwan0 subflow
+
+# 3 允许建立几条子流
+ip mptcp limits set subflow 2 add_addr_accepted 2
+
+# 4 应用要显式用 MPTCP 协议号
+# socket(AF_INET, SOCK_STREAM, IPPROTO_MPTCP)
+# 或者用 mptcpize 包装现有程序
+mptcpize run curl https://example.com/bigfile
+```
+
+第四步是最容易卡住的地方：**MPTCP 不是透明的**，普通 TCP 程序不会自动用上。要么改代码，要么用 `mptcpize` 做 LD_PRELOAD 劫持。
+
+验证有没有真的用上多条链路：
+
+```bash
+ss -M                     # 看 MPTCP 连接
+nstat | grep -i mptcp     # 看子流建立计数
+```
+
+**吞吐上的实际效果：**
+
+```text
+WiFi 50 Mbps + 蜂窝 30 Mbps
+理想聚合      80 Mbps
+实测约        70 Mbps      有调度和重排开销
+```
+
+**但聚合吞吐往往不是真正的目的。** 两条链路的 RTT 差别很大时（WiFi 10 ms、蜂窝 40 ms），调度器要决定每个包走哪条——走错了会造成乱序，接收端要缓存等待，反而更慢。
+
+所以 MPTCP 最成熟的用法其实是**无缝切换**而不是带宽聚合：
+
+```text
+主用 WiFi，蜂窝做备份子流（backup 标记）
+WiFi 断了 → 流量自动切到蜂窝，TCP 连接不断
+```
+
+苹果在 iOS 上用它做 Siri 和地图的链路保活，就是这个模式——**用户感知到的是「地铁里进隧道，应用没断」，而不是「下载变快了」**。
+'''),
+ advanced=('与链路聚合的区别', r'''
+MPTCP 和网卡 bonding 看起来都在「用多条链路」，但层次完全不同：
+
+<figure class="fig">
+<svg viewBox="0 0 760 282" class="dg" role="img" aria-label="图 3：链路聚合工作在二层而 MPTCP 工作在传输层">
+<text class="th" x="380" y="28" text-anchor="middle">在哪一层做聚合，决定了能跨多远</text>
+<rect class="bg" x="30" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="195" y="74" text-anchor="middle">链路聚合（bonding）</text>
+<text class="ts" x="195" y="104" text-anchor="middle">工作在二层，对上层完全透明</text>
+<text class="ts" x="195" y="128" text-anchor="middle">要求两端在同一个二层域</text>
+<text class="ts" x="195" y="152" text-anchor="middle">通常还要交换机配合做 LACP</text>
+<text class="ta" x="195" y="180" text-anchor="middle">只能在机房内部用</text>
+<rect class="bg" x="400" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="565" y="74" text-anchor="middle">MPTCP</text>
+<text class="ts" x="565" y="104" text-anchor="middle">工作在传输层，应用要配合</text>
+<text class="ts" x="565" y="128" text-anchor="middle">两条链路可以完全无关</text>
+<text class="ts" x="565" y="152" text-anchor="middle">WiFi 加蜂窝、电信加联通都行</text>
+<text class="ta" x="565" y="180" text-anchor="middle">能跨运营商、跨网络</text>
+<text class="ta" x="380" y="226" text-anchor="middle">聚合做得越高层，能跨越的差异越大，透明度越低</text>
+<rect class="bg" x="40" y="240" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="257" text-anchor="middle" dominant-baseline="middle">这和前面「分层」那一页的规律是一致的</text>
+</svg>
+<figcaption>图 3：bonding 的透明是用「必须同一个二层域」换来的</figcaption>
+</figure>
+
+还有第三种做法值得放进来对比——**应用层多连接**：
+
+```text
+下载工具开 8 条 TCP 连接，各下一段，最后拼起来
+优点：完全不依赖内核和网络，任何环境都能用
+缺点：只对「可分段的大文件」有效，对交互式请求毫无帮助
+      而且多条连接会抢占更多带宽份额，对别人不公平
+```
+
+三者对照：
+
+| | 层次 | 透明度 | 跨网络 | 适合 |
+| --- | --- | --- | --- | --- |
+| bonding | 二层 | 完全透明 | 不行 | 服务器到交换机 |
+| MPTCP | 四层 | 要改应用 | **可以** | 移动设备、双 ISP |
+| 应用层多连接 | 七层 | 应用自己实现 | 可以 | 大文件下载 |
+
+**选哪个取决于「要跨越什么差异」**：同一个机架内的两根网线，bonding 最省事；手机的 WiFi 和蜂窝，只能 MPTCP；而如果你只是想把一个大文件下快点，应用层多连接最简单。
+
+这三行恰好也说明了一个更一般的道理：**同一个目标在不同层都能实现，层越高越灵活、越不透明，层越低越透明、限制越多。**
+''')
 )
 
 write(
@@ -275,19 +424,104 @@ write(
    '让服务端在客户端放弃后停止计算与查询，避免资源浪费。'),
   ('gRPC 重试的前提是什么？',
    '请求幂等、服务端去重，且只对明确可重试的状态码重试。')],
- example=('查看 gRPC 调用链', '''```bash
-grpcurl -plaintext -d '{"name":"world"}' localhost:50051 helloworld.Greeter/SayHello
+ example=('查看 gRPC 调用链', r'''
+gRPC 跑在 HTTP/2 上，所以可以直接用 HTTP/2 的工具看：
 
-# 开启 Envoy gRPC 访问日志后可见：
-# duration=35ms status=OK method=/helloworld.Greeter/SayHello
-```'''),
- advanced=('负载与连接管理', '''gRPC 客户端通常维护长连接与连接池，HTTP/2 多路复用让单连接承载大量并发流。
+```bash
+# 列出服务（需要服务端开了反射）
+grpcurl -plaintext localhost:50051 list
 
-注意：
+# 调一次，看完整的请求与响应
+grpcurl -plaintext -d '{"id":"1024"}' \
+  localhost:50051 order.OrderService/GetOrder
 
-- 单个连接的流上限要与应用并发匹配；
-- 负载均衡若按连接分发，会导致流量倾斜，最好按请求或流感知；
-- 连接漂移时，长流会中断，需要客户端重连与续传策略。''')
+# 抓包看 HTTP/2 帧（明文时）
+tcpdump -ni any port 50051 -X
+```
+
+一次 gRPC 调用在 HTTP/2 上的样子：
+
+```text
+HEADERS 帧
+  :method POST
+  :path /order.OrderService/GetOrder
+  content-type application/grpc
+DATA 帧
+  [1 字节压缩标志][4 字节长度][protobuf 消息体]
+HEADERS 帧（trailer）
+  grpc-status: 0
+  grpc-message:
+```
+
+**三个和普通 HTTP 不一样的地方：**
+
+- **状态码在 trailer 里，不在 header 里。** HTTP 的 `:status` 永远是 200，真正的结果在最后那个 `grpc-status`。所以**只看 HTTP 状态码监控 gRPC，会把所有失败都统计成成功**——这是接入监控时最常见的错误。
+- **消息体是 protobuf，不可读。** 要看内容必须有 `.proto` 文件，或者开服务端反射让 `grpcurl` 自己拉。
+- **那 5 字节的前缀是 gRPC 自己加的分帧。** 因为 HTTP/2 的 DATA 帧边界和消息边界不一定对齐，需要显式长度。
+
+流式调用在抓包里也很好认：
+
+```text
+一元调用     一个请求 HEADERS + 一个 DATA + trailer
+服务端流式   一个请求，多个响应 DATA 帧，最后才 trailer
+双向流式     两个方向的 DATA 帧交错出现，连接长期保持
+```
+
+**最后一种在排查时最麻烦**，因为一条连接上可能同时有几十个流在跑——`-X` 抓出来是混在一起的，要靠 HTTP/2 的 Stream ID 才能分开。
+'''),
+ advanced=('负载与连接管理', r'''
+gRPC 用长连接 + 多路复用，这让四层负载均衡失效：
+
+<figure class="fig">
+<svg viewBox="0 0 760 282" class="dg" role="img" aria-label="图 3：四层负载均衡下 gRPC 长连接导致后端负载不均">
+<text class="th" x="380" y="28" text-anchor="middle">连接只建一次，之后请求再多也不换后端</text>
+<rect class="b1" x="30" y="66" width="140" height="40" rx="8"/>
+<text class="ts" x="100" y="86" text-anchor="middle" dominant-baseline="middle">客户端</text>
+<line class="l" x1="170" y1="86" x2="198" y2="86" marker-end="url(#arr)"/>
+<rect class="b3" x="200" y="66" width="160" height="40" rx="8"/>
+<text class="ts" x="280" y="86" text-anchor="middle" dominant-baseline="middle">四层负载均衡</text>
+<line class="la" x1="360" y1="86" x2="458" y2="76" marker-end="url(#arr-a)"/>
+<rect class="b4" x="460" y="56" width="140" height="40" rx="8"/>
+<text class="ts" x="530" y="76" text-anchor="middle" dominant-baseline="middle">后端 1</text>
+<text class="ta" x="660" y="76" text-anchor="middle">全部流量</text>
+<rect class="bg" x="460" y="106" width="140" height="36" rx="8"/>
+<text class="ts" x="530" y="124" text-anchor="middle" dominant-baseline="middle">后端 2</text>
+<text class="ts" x="650" y="124" text-anchor="middle">闲着</text>
+<rect class="bg" x="460" y="150" width="140" height="36" rx="8"/>
+<text class="ts" x="530" y="168" text-anchor="middle" dominant-baseline="middle">后端 3</text>
+<text class="ts" x="650" y="168" text-anchor="middle">闲着</text>
+<text class="ta" x="380" y="216" text-anchor="middle">四层只在建连时选一次后端，而这条连接可能跑一整天</text>
+<rect class="bg" x="40" y="230" width="680" height="44" rx="9"/>
+<text class="ts" x="380" y="248" text-anchor="middle" dominant-baseline="middle">HTTP/1.1 短连接时四层够用，因为每个请求都是一次新选择</text>
+<text class="ts" x="380" y="266" text-anchor="middle" dominant-baseline="middle">换成长连接多路复用，同一个机制就彻底失效了</text>
+</svg>
+<figcaption>图 3：问题不是负载均衡器坏了，是它的工作粒度和协议对不上了</figcaption>
+</figure>
+
+三种解法，复杂度递增：
+
+**一、七层负载均衡。** 代理理解 HTTP/2，按**请求**而不是按连接分发。Envoy、Nginx（配 `grpc_pass`）都能做。代价是代理要解析和重组 HTTP/2 帧，CPU 开销明显，而且多一跳延迟。
+
+**二、客户端负载均衡。** 客户端自己拿到后端列表（通过服务发现），和每个后端各建一条连接，自己按轮询或最少请求数挑。gRPC 官方的 `round_robin` 策略就是这个。
+
+```text
+优点：没有中间代理，延迟最低
+缺点：客户端要能拿到后端列表，要处理后端上下线
+      每个客户端都和所有后端建连，连接数是 M × N
+```
+
+**三、服务网格。** 本质是第二种的变体——把客户端负载均衡挪到 sidecar 里，应用无感知。
+
+**还有一个常被忽略的兜底：连接最大存活时间。**
+
+```text
+服务端设置 MAX_CONNECTION_AGE，比如 30 分钟
+到期后发 GOAWAY，客户端平滑重连
+→ 每隔 30 分钟，负载就重新分布一次
+```
+
+**这一条很便宜，而且对扩容特别有用**：新加的后端不用等客户端重启，半小时内自然会分到流量。不配的话，扩容出来的实例可能永远是空的。
+''')
 )
 
 write(
@@ -346,20 +580,89 @@ write(
    '把网络边界细化到工作负载/服务级，限制攻击者在内网的横向移动。'),
   ('零信任落地为什么要先观测后拦截？',
    '直接拒绝会打断未知依赖；审计模式能先梳理真实调用关系，再逐步收紧策略。')],
- example=('服务身份示例', '''```text
-SPIFFE ID: spiffe://example.com/ns/prod/sa/payment
-证书 SAN 中携带该 ID
-策略：payment 可访问 db-orders:5432，不可访问 db-users
+ example=('服务身份示例', r'''
+零信任里最基础的一步：**让服务有一个和 IP 无关的身份**。
+
+SPIFFE 的身份格式：
+
+```text
+spiffe://example.com/ns/prod/sa/order-service
+         ↑ 信任域      ↑ 命名空间  ↑ 服务账号
 ```
 
-授权时不再看 source IP 是否属于内网，而是看证书中的服务身份。'''),
- advanced=('策略决策与执行分离', '''零信任架构通常分为：
+这个 ID 被写进证书的 SAN 扩展里：
 
-- PDP（策略决策点）：根据身份、设备与上下文决定是否允许；
-- PEP（策略执行点）：在请求路径上执行决策（Sidecar、网关、主机防火墙）；
-- 控制平面：分发策略与收集遥测。
+```bash
+# 看工作负载拿到的证书身份
+openssl x509 -in /run/secrets/svid.pem -noout -text | grep -A2 'Subject Alternative Name'
+# URI:spiffe://example.com/ns/prod/sa/order-service
+```
 
-这种分离让策略集中一致、执行点可以分布 everywhere。''')
+**和传统做法的对比：**
+
+| | 传统 | SPIFFE |
+| --- | --- | --- |
+| 身份是什么 | IP 地址或网段 | 一个和位置无关的 URI |
+| 怎么验证 | 看源 IP 在不在白名单 | 验证 mTLS 证书 |
+| 扩容时 | 要更新白名单 | 自动，新实例签发同样的 ID |
+| 跨集群 | 要打通网络、规划地址 | 身份不变，网络怎么变都行 |
+
+**第三行是实际收益最大的一条。** 基于 IP 的策略在 Kubernetes 里几乎无法维护——Pod IP 每次重建都变，一个 Deployment 滚动更新就能让白名单全部失效。
+
+证书的生命周期很短，这是设计使然：
+
+```text
+典型有效期：1 小时到 24 小时
+自动轮换：工作负载 API 在过期前推送新证书
+```
+
+**短有效期替代了吊销机制。** 传统 PKI 要维护 CRL 或 OCSP，而那套东西在大规模下很难用好（吊销列表会很大、OCSP 查询会成为单点）。**证书一小时就过期，被盗用的窗口也只有一小时**——用「自动续期」换掉了「吊销」这个难题。
+
+代价是签发系统必须高可用：**它挂了，一小时之后所有服务之间的调用全断**。
+'''),
+ advanced=('策略决策与执行分离', r'''
+零信任落地时最重要的一个架构选择，是把「判断」和「执行」拆开：
+
+<figure class="fig">
+<svg viewBox="0 0 760 276" class="dg" role="img" aria-label="图 3：策略执行点与策略决策点分离的架构">
+<text class="th" x="380" y="28" text-anchor="middle">谁来拦，和谁来判断，不是同一个组件</text>
+<rect class="b1" x="30" y="66" width="140" height="44" rx="8"/>
+<text class="ts" x="100" y="88" text-anchor="middle" dominant-baseline="middle">调用方</text>
+<line class="l" x1="170" y1="88" x2="198" y2="88" marker-end="url(#arr)"/>
+<rect class="b3" x="200" y="66" width="180" height="44" rx="8"/>
+<text class="ts" x="290" y="82" text-anchor="middle" dominant-baseline="middle">执行点 PEP</text>
+<text class="ts" x="290" y="100" text-anchor="middle" dominant-baseline="middle">在数据路径上</text>
+<line class="la" x1="290" y1="110" x2="290" y2="138" marker-end="url(#arr-a)"/>
+<rect class="b5" x="200" y="142" width="180" height="44" rx="8"/>
+<text class="ts" x="290" y="158" text-anchor="middle" dominant-baseline="middle">决策点 PDP</text>
+<text class="ts" x="290" y="176" text-anchor="middle" dominant-baseline="middle">不在数据路径上</text>
+<line class="l" x1="380" y1="88" x2="408" y2="88" marker-end="url(#arr)"/>
+<rect class="b2" x="410" y="66" width="140" height="44" rx="8"/>
+<text class="ts" x="480" y="88" text-anchor="middle" dominant-baseline="middle">被调方</text>
+<text class="ta" x="640" y="88" text-anchor="middle">放行才到这里</text>
+<text class="ta" x="380" y="216" text-anchor="middle">分开之后，策略可以集中管理，而执行分散在每一跳</text>
+<rect class="bg" x="40" y="230" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="247" text-anchor="middle" dominant-baseline="middle">但每次调用都问一次决策点，延迟和可用性都扛不住</text>
+</svg>
+<figcaption>图 3：最后那句决定了实现方式——决策结果必须能缓存或下发</figcaption>
+</figure>
+
+**解决「每次都问」的两种做法：**
+
+```text
+缓存决策结果     执行点缓存一段时间，策略变更有延迟
+下发策略到本地   决策点把编译好的策略推给每个执行点，本地直接判断
+```
+
+第二种是主流（Istio、OPA 的典型部署都是这样）。它把「决策」提前到了策略下发时，运行时只是在本地查表——**延迟从一次 RPC 降到几微秒**。
+
+代价是**策略变更的生效时间**：改一条策略，要等它推到所有执行点。这个窗口通常是秒级，但在「紧急封禁某个服务」这类场景下要特别注意——**你以为封了，其实还有几秒的窗口**。
+
+另外两个实践要点：
+
+- **失败时该放行还是拒绝。** 决策点挂了、或者策略推不下来时，执行点怎么办？「失败放行」保可用性但有安全风险，「失败拒绝」保安全但一个组件挂了全站不可用。**多数系统选的是「用上一份有效策略继续工作」**——这是第三条路，前提是策略要在本地持久化。
+- **审计日志从执行点出，不从决策点出。** 决策点只知道「有人问了一次」，执行点才知道「这次调用最终怎么样了」。两边的日志对不上时，以执行点为准。
+''')
 )
 
 print('extra transport done')

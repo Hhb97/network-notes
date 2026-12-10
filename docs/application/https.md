@@ -102,11 +102,46 @@ openssl s_client -connect example.com:443 -servername example.com -showcerts </d
 
 ## 例子：查看证书链
 
-```bash
-echo | openssl s_client -connect example.com:443 -servername example.com 2>/dev/null | openssl x509 -noout -dates -subject -issuer
+一条命令把证书链完整打出来：
 
-curl -v https://example.com 2>&1 | grep -E "subject:|issuer:|SSL certificate verify"
+```bash
+openssl s_client -connect example.com:443 -servername example.com \
+  -showcerts </dev/null 2>/dev/null | openssl x509 -noout -text | head -20
 ```
+
+更常用的是只看关键信息：
+
+```bash
+echo | openssl s_client -connect example.com:443 -servername example.com 2>/dev/null \
+  | openssl x509 -noout -subject -issuer -dates
+```
+
+```text
+subject=CN = example.com
+issuer=C = US, O = Let's Encrypt, CN = R3
+notBefore=Jan  1 00:00:00 2025 GMT
+notAfter=Apr  1 00:00:00 2025 GMT
+```
+
+**`-servername` 这个参数不能省。** 它就是 SNI——一个 IP 上往往挂着几百个站点，服务器靠它决定返回哪张证书。不带的话，拿到的可能是默认证书，看起来像「证书配错了」。
+
+证书链相关的问题有三类，症状不同：
+
+| 问题 | 症状 | 怎么确认 |
+| --- | --- | --- |
+| **缺中间证书** | 浏览器正常，curl 和部分客户端报错 | `s_client` 输出里链不完整 |
+| 过期 | 所有客户端都报错，时间点明确 | 看 `notAfter` |
+| 域名不匹配 | 报 hostname 不匹配 | 看 subject 和 SAN 扩展 |
+
+**第一行最阴险。** 浏览器自带中间证书缓存，或者会自动去补全（AIA fetching），所以用浏览器测一切正常；而 curl、Java、Go 的客户端不会，于是只有服务端到服务端的调用失败。
+
+```bash
+# 专门验证链是否完整：不带本地信任库，只靠服务端发的链
+openssl s_client -connect example.com:443 -servername example.com \
+  -verify_return_error -CApath /dev/null </dev/null
+```
+
+**部署证书时一定要把中间证书一起配上**（fullchain 而不是 cert），这一条能挡掉绝大多数「只有某些客户端连不上」的问题。
 
 ## 深化：证书自动化
 
@@ -119,13 +154,52 @@ curl -v https://example.com 2>&1 | grep -E "subject:|issuer:|SSL certificate ver
 
 ## 进阶：会话恢复与 0-RTT
 
-TLS 1.3 支持会话票据与 PSK 恢复，减少握手 RTT。0-RTT 可让客户端在握手完成前发送数据，但存在重放风险：
+TLS 握手的往返次数，直接决定首字节时间：
 
-- 只有幂等请求适合 0-RTT；
-- 服务端要做重放缓存或限制窗口；
-- 多实例部署需共享票据密钥，否则恢复失败。
+<figure class="fig">
+<svg viewBox="0 0 760 272" class="dg" role="img" aria-label="图 3：不同 TLS 版本与会话恢复方式下的握手往返次数">
+<text class="th" x="380" y="28" text-anchor="middle">握手要几个往返，首字节就差多少</text>
+<text class="ts" x="24" y="76" dominant-baseline="middle">TLS 1.2 全握手</text>
+<rect class="b4" x="190" y="62" width="400" height="28" rx="5"/>
+<text class="ts" x="390" y="76" text-anchor="middle" dominant-baseline="middle">TCP 1 个加 TLS 2 个，共 3 个 RTT</text>
+<text class="ts" x="24" y="112" dominant-baseline="middle">TLS 1.3 全握手</text>
+<rect class="b3" x="190" y="98" width="267" height="28" rx="5"/>
+<text class="ts" x="323" y="112" text-anchor="middle" dominant-baseline="middle">TCP 1 个加 TLS 1 个，共 2 个 RTT</text>
+<text class="ts" x="24" y="148" dominant-baseline="middle">TLS 1.3 会话恢复</text>
+<rect class="b2" x="190" y="134" width="267" height="28" rx="5"/>
+<text class="ts" x="323" y="148" text-anchor="middle" dominant-baseline="middle">同样 2 个 RTT，但省掉了证书传输</text>
+<text class="ts" x="24" y="184" dominant-baseline="middle">0-RTT 恢复</text>
+<rect class="b2" x="190" y="170" width="134" height="28" rx="5"/>
+<text class="ts" x="336" y="184" dominant-baseline="middle">1 个 RTT，数据跟着第一个包就走</text>
+<text class="ta" x="380" y="220" text-anchor="middle">RTT 100 毫秒时，从 300 降到 100，首字节快两百毫秒</text>
+<rect class="bg" x="40" y="234" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="251" text-anchor="middle" dominant-baseline="middle">但 0-RTT 的数据可以被重放，这是协议层面无法消除的</text>
+</svg>
+<figcaption>图 3：最后一行省下的那个 RTT，是用一条安全性让步换来的</figcaption>
+</figure>
 
-对延迟敏感的业务，先确认连接复用率，再考虑 0-RTT。
+**0-RTT 的重放风险是设计上的，不是实现 bug。** 攻击者录下那个 0-RTT 的包，之后原样重发，服务器无法区分它是不是重复——因为还没有建立任何新的随机性。
+
+所以规则很明确：
+
+```text
+可以放进 0-RTT 的：GET 这类幂等请求
+绝对不能放的：下单、转账、任何会改变状态的操作
+```
+
+Nginx 的配置里这是两个独立开关：
+
+```nginx
+ssl_early_data on;          # 允许 0-RTT
+proxy_set_header Early-Data $ssl_early_data;   # 把标记传给后端
+```
+
+**第二行是关键**：后端必须知道「这个请求来自 0-RTT」，才能对非幂等操作返回 425 让客户端用正常握手重试。只开第一行不传标记，等于把重放风险直接暴露给了业务。
+
+另外两个相关的点：
+
+- **会话票据也要轮换。** 票据密钥如果长期不变，拿到它就能解密所有历史会话——**前向保密就没了**。Nginx 默认每小时轮换，多机部署时要共享密钥，否则命中率会很低。
+- **恢复握手省的主要是证书传输**。一条证书链两三 KB，在移动网络上这部分的传输时间有时比那个 RTT 还长。所以即使 RTT 数一样，恢复握手也明显更快。
 
 ## 常见坑
 

@@ -161,22 +161,80 @@ write(
    '同一主机名有 CNAME 时不能再有其他记录（如 A 记录）。'),
   ('如何验证 DNS 是否被劫持？',
    '向不同递归服务器查询同一域名并比较结果，同时检查本地 hosts 与缓存。')],
- example=('交叉验证解析', '''```bash
+ example=('交叉验证解析', r'''
+怀疑 DNS 有问题时，三个地方分别查一次，看结果一不一致：
+
+```bash
+# 1 本机当前用的解析器
 dig example.com A +short
-dig example.com A @1.1.1.1 +short
-dig example.com A @8.8.8.8 +short
-dig +trace example.com
-cat /etc/hosts   # Windows: C:\\Windows\\System32\\drivers\\etc\\hosts
+
+# 2 绕过本地缓存，直接问公共 DNS
+dig @8.8.8.8 example.com A +short
+
+# 3 直接问权威服务器，拿到的是「真相」
+dig @$(dig example.com NS +short | head -1) example.com A +short
 ```
 
-若只有某个递归服务器返回异常 IP，问题多半在该解析器或其上游。'''),
- advanced=('DNS 负载均衡与故障转移', '''很多服务用 DNS 返回多个 A 记录实现简单负载均衡。要注意：
+三个结果对照着看：
 
-- 客户端与递归解析器都会缓存，故障切换受 TTL 限制；
-- 多个 IP 并不能按请求粒度精确调度；
-- 单个 IP 故障时，只能依赖客户端重试或健康检查更新 DNS。
+| 情况 | 说明 |
+| --- | --- |
+| 三个一致 | 解析没问题，去查别的层 |
+| 1 和 2、3 不同 | 本地缓存或本地解析器有问题 |
+| 1、2 和 3 不同 | 递归解析器缓存了旧记录，等 TTL 过期 |
+| 3 本身就是错的 | 权威服务器上的记录改错了 |
 
-更精细的流量调度通常交给 CDN 或 Anycast，DNS 只做粗粒度入口。''')
+**看 TTL 能知道还要等多久：**
+
+```bash
+dig example.com A | grep -A1 'ANSWER SECTION'
+# example.com.  243  IN  A  93.184.216.34
+#               ↑ 这条记录在缓存里还能活 243 秒
+```
+
+**这个数每次查都在减小**，减到 0 时解析器会去重新查。所以「改了 DNS 但没生效」的等待时间，上限就是记录原本的 TTL。
+
+一个常被忽略的点：**TTL 是从权威服务器返回时开始算的，不是从你改记录时算的**。如果某个递归解析器在你改记录前一秒刚缓存了一份 TTL 3600 的记录，它会再用整整一小时——**所以计划内的切换要提前把 TTL 调小，比如提前一天改成 60 秒**。
+'''),
+ advanced=('DNS 负载均衡与故障转移', r'''
+用 DNS 做故障转移，切换窗口比想象中长得多：
+
+<figure class="fig">
+<svg viewBox="0 0 760 276" class="dg" role="img" aria-label="图 3：DNS 故障转移的实际生效时间由多段叠加">
+<text class="th" x="380" y="28" text-anchor="middle">改完 DNS 到流量真的切走，中间有四段</text>
+<text class="ts" x="24" y="76" dominant-baseline="middle">① 健康检查发现</text>
+<rect class="b1" x="190" y="62" width="80" height="26" rx="5"/>
+<text class="ts" x="282" y="76" dominant-baseline="middle">30 秒，三次检查失败才判定</text>
+<text class="ts" x="24" y="112" dominant-baseline="middle">② 权威记录更新</text>
+<rect class="b2" x="190" y="98" width="30" height="26" rx="5"/>
+<text class="ts" x="232" y="112" dominant-baseline="middle">几秒</text>
+<text class="ts" x="24" y="148" dominant-baseline="middle">③ 递归解析器缓存过期</text>
+<rect class="b4" x="190" y="134" width="380" height="26" rx="5"/>
+<text class="ts" x="582" y="148" dominant-baseline="middle">最长等一个 TTL</text>
+<text class="ts" x="24" y="184" dominant-baseline="middle">④ 客户端自己的缓存</text>
+<rect class="b4" x="190" y="170" width="240" height="26" rx="5"/>
+<text class="ts" x="442" y="184" dominant-baseline="middle">浏览器和系统各有一层，不一定守 TTL</text>
+<text class="ta" x="380" y="220" text-anchor="middle">第三和第四段不受你控制，这才是 DNS 切换慢的原因</text>
+<rect class="bg" x="40" y="234" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="251" text-anchor="middle" dominant-baseline="middle">所以要秒级切换，就不能只靠 DNS，要在它前面加一层</text>
+</svg>
+<figcaption>图 3：前两段你能优化，后两段只能等——而它们是大头</figcaption>
+</figure>
+
+**第四段最不讲道理。** 浏览器有自己的 DNS 缓存（Chrome 默认约 60 秒），Java 的默认 JVM 缓存更极端——老版本里 `networkaddress.cache.ttl` 默认是永久缓存，意味着**进程不重启就永远用旧 IP**。这是用 DNS 做故障转移时最常见的翻车点。
+
+所以 DNS 的定位应该是：
+
+| 用途 | 合适吗 |
+| --- | --- |
+| 跨地域调度（按地理位置返回不同 IP） | **合适**，本来就是分钟级的事 |
+| 灰度发布（按权重返回） | 勉强，粒度粗、生效慢 |
+| **秒级故障转移** | **不合适** |
+
+秒级切换要靠别的机制：**浮动 IP（同一个 IP 在两台机器间漂移）、BGP Anycast（撤销路由宣告）、或者客户端侧重试多个 IP**。
+
+**最后那一条其实最便宜**：DNS 返回多个 A 记录，客户端连不上第一个就立刻试第二个。这是 Happy Eyeballs 的思路，很多 HTTP 客户端库已经内置了——**它把故障转移从「等 DNS」变成了「连接失败后几百毫秒」**。
+''')
 )
 
 write(
@@ -238,19 +296,90 @@ write(
    'no-cache 允许缓存但使用前必须校验；no-store 完全禁止存储。'),
   ('HTTP/2 为什么仍有队头阻塞？',
    '它复用一条 TCP 连接，TCP 保证字节流有序，丢包会阻塞该连接上的所有流。')],
- example=('条件请求', '''```bash
-curl -I https://example.com/app.js
-# ETag: "abc123"
-# Cache-Control: public, max-age=3600
+ example=('条件请求', r'''
+浏览器第二次请求同一个资源时，带上条件头就能省掉整个响应体：
 
-curl -H 'If-None-Match: "abc123"' -I https://example.com/app.js
-# HTTP/2 304
-```'''),
- advanced=('HPACK 与动态表', '''HPACK 通过静态表、动态表与哈夫曼编码压缩头部。动态表在连接上维护，跨请求复用相同头字段。
+```text
+第一次响应
+  HTTP/1.1 200 OK
+  ETag: "33a64df5"
+  Last-Modified: Wed, 01 Jan 2025 10:00:00 GMT
+  Cache-Control: max-age=60
+  Content-Length: 148293
 
-- 大量唯一头部（如带随机 token）会污染动态表，反而降低压缩率；
-- 连接复用率越高，HPACK 收益越大；
-- HTTP/3 的 QPACK 针对 QUIC 乱序做了适配。''')
+第二次请求（60 秒后，缓存已过期）
+  GET /app.js HTTP/1.1
+  If-None-Match: "33a64df5"
+
+第二次响应
+  HTTP/1.1 304 Not Modified
+  Content-Length: 0          ← 省掉了 148 KB
+```
+
+**省下的是流量，但没省下往返。** 304 仍然要一个完整的 RTT。所以三种缓存策略的实际效果差别很大：
+
+| 策略 | 第二次请求 | 耗时（RTT 50 ms） |
+| --- | --- | --- |
+| 无缓存头 | 完整下载 148 KB | 50 ms + 传输时间 |
+| `max-age` 未过期 | **不发请求** | **0 ms** |
+| `max-age` 过期 + ETag | 发请求，收 304 | 50 ms |
+
+**第二行才是真正的优化。** 所以静态资源的正确做法是：
+
+```text
+带哈希的文件名（app.33a64df5.js）
+  → Cache-Control: max-age=31536000, immutable
+  → 一年内永远不再请求，内容变了文件名也变
+
+HTML 入口文件
+  → Cache-Control: no-cache
+  → 每次都验证，但通常拿到 304，只花一个 RTT
+```
+
+`no-cache` 这个名字很有误导性：**它不是「不缓存」，是「缓存了但每次都要验证」**。真正的不缓存是 `no-store`。
+
+两个配合起来，一次回访的开销就是：一个 304（HTML）加零个请求（所有静态资源）——**而不是几十个 304**。
+'''),
+ advanced=('HPACK 与动态表', r'''
+HTTP/2 的头部压缩省掉的量，比大多数人估计的多：
+
+<figure class="fig">
+<svg viewBox="0 0 760 272" class="dg" role="img" aria-label="图 3：HTTP 头部在多次请求中被动态表压缩的效果">
+<text class="th" x="380" y="28" text-anchor="middle">同样的头，发第二次只要几个字节</text>
+<text class="ts" x="24" y="76" dominant-baseline="middle">HTTP/1.1 每次</text>
+<rect class="b4" x="190" y="62" width="500" height="28" rx="5"/>
+<text class="ts" x="440" y="76" text-anchor="middle" dominant-baseline="middle">约 800 字节，Cookie 和 User-Agent 每次重发</text>
+<text class="ts" x="24" y="112" dominant-baseline="middle">HTTP/2 第一次</text>
+<rect class="b3" x="190" y="98" width="300" height="28" rx="5"/>
+<text class="ts" x="340" y="112" text-anchor="middle" dominant-baseline="middle">约 480 字节，静态表加哈夫曼编码</text>
+<text class="ts" x="24" y="148" dominant-baseline="middle">HTTP/2 之后每次</text>
+<rect class="b2" x="190" y="134" width="30" height="28" rx="5"/>
+<text class="ts" x="232" y="148" dominant-baseline="middle">约 20 字节，只发索引号</text>
+<text class="ta" x="380" y="186" text-anchor="middle">一个页面上百个请求，省下的是几十 KB 的上行流量</text>
+<rect class="bg" x="40" y="200" width="680" height="56" rx="9"/>
+<text class="ts" x="380" y="218" text-anchor="middle" dominant-baseline="middle">上行带宽通常比下行小得多，这几十 KB 的影响被低估了</text>
+<text class="ts" x="380" y="240" text-anchor="middle" dominant-baseline="middle">代价：两端要各维护一份动态表，而且必须严格同步</text>
+</svg>
+<figcaption>图 3：第三行那个 20 字节里，大部分是索引号而不是内容</figcaption>
+</figure>
+
+HPACK 的三层机制叠在一起：
+
+```text
+静态表      61 个预定义的常见头，比如 :method GET 就是索引 2
+动态表      本连接出现过的头，按出现顺序编号，双方各存一份
+哈夫曼编码  对确实要传的字面值做压缩，中文和长 URL 上效果明显
+```
+
+**动态表必须严格同步，这带来一个重要约束：HPACK 的状态是连接级的。** 所以：
+
+- **连接断了，压缩状态全部丢失**，重连后第一批请求又要发完整头部。这是「连接复用」在 HTTP/2 下更重要的原因之一。
+- **中间代理如果要改头部，必须完整解压再重新压缩**，不能像 HTTP/1.1 那样直接改一行文本。这让七层代理的开销变大了。
+
+**HTTP/3 换成了 QPACK，原因正在这里。** QUIC 的多个流之间不保证顺序，而 HPACK 要求严格按序更新动态表——顺序乱了两边的表就对不上。QPACK 把动态表的更新放到独立的单向流上，并允许请求流「引用还未确认的表项时降级为字面值」，**用一点压缩率换来了不被队头阻塞**。
+
+这是个很典型的取舍：**上层协议换了底层，原来的优化就得跟着重新设计**。
+''')
 )
 
 write(
@@ -307,18 +436,96 @@ write(
    '客户端在握手初期告知域名，让服务器选择对应证书，支持同 IP 多域名。'),
   ('HSTS 的作用与风险是什么？',
    '强制浏览器只使用 HTTPS，防止降级；配置错误会导致域名在很长时间内无法用 HTTP 访问。')],
- example=('查看证书链', '''```bash
-echo | openssl s_client -connect example.com:443 -servername example.com 2>/dev/null | openssl x509 -noout -dates -subject -issuer
+ example=('查看证书链', r'''
+一条命令把证书链完整打出来：
 
-curl -v https://example.com 2>&1 | grep -E "subject:|issuer:|SSL certificate verify"
-```'''),
- advanced=('会话恢复与 0-RTT', '''TLS 1.3 支持会话票据与 PSK 恢复，减少握手 RTT。0-RTT 可让客户端在握手完成前发送数据，但存在重放风险：
+```bash
+openssl s_client -connect example.com:443 -servername example.com \
+  -showcerts </dev/null 2>/dev/null | openssl x509 -noout -text | head -20
+```
 
-- 只有幂等请求适合 0-RTT；
-- 服务端要做重放缓存或限制窗口；
-- 多实例部署需共享票据密钥，否则恢复失败。
+更常用的是只看关键信息：
 
-对延迟敏感的业务，先确认连接复用率，再考虑 0-RTT。''')
+```bash
+echo | openssl s_client -connect example.com:443 -servername example.com 2>/dev/null \
+  | openssl x509 -noout -subject -issuer -dates
+```
+
+```text
+subject=CN = example.com
+issuer=C = US, O = Let's Encrypt, CN = R3
+notBefore=Jan  1 00:00:00 2025 GMT
+notAfter=Apr  1 00:00:00 2025 GMT
+```
+
+**`-servername` 这个参数不能省。** 它就是 SNI——一个 IP 上往往挂着几百个站点，服务器靠它决定返回哪张证书。不带的话，拿到的可能是默认证书，看起来像「证书配错了」。
+
+证书链相关的问题有三类，症状不同：
+
+| 问题 | 症状 | 怎么确认 |
+| --- | --- | --- |
+| **缺中间证书** | 浏览器正常，curl 和部分客户端报错 | `s_client` 输出里链不完整 |
+| 过期 | 所有客户端都报错，时间点明确 | 看 `notAfter` |
+| 域名不匹配 | 报 hostname 不匹配 | 看 subject 和 SAN 扩展 |
+
+**第一行最阴险。** 浏览器自带中间证书缓存，或者会自动去补全（AIA fetching），所以用浏览器测一切正常；而 curl、Java、Go 的客户端不会，于是只有服务端到服务端的调用失败。
+
+```bash
+# 专门验证链是否完整：不带本地信任库，只靠服务端发的链
+openssl s_client -connect example.com:443 -servername example.com \
+  -verify_return_error -CApath /dev/null </dev/null
+```
+
+**部署证书时一定要把中间证书一起配上**（fullchain 而不是 cert），这一条能挡掉绝大多数「只有某些客户端连不上」的问题。
+'''),
+ advanced=('会话恢复与 0-RTT', r'''
+TLS 握手的往返次数，直接决定首字节时间：
+
+<figure class="fig">
+<svg viewBox="0 0 760 272" class="dg" role="img" aria-label="图 3：不同 TLS 版本与会话恢复方式下的握手往返次数">
+<text class="th" x="380" y="28" text-anchor="middle">握手要几个往返，首字节就差多少</text>
+<text class="ts" x="24" y="76" dominant-baseline="middle">TLS 1.2 全握手</text>
+<rect class="b4" x="190" y="62" width="400" height="28" rx="5"/>
+<text class="ts" x="390" y="76" text-anchor="middle" dominant-baseline="middle">TCP 1 个加 TLS 2 个，共 3 个 RTT</text>
+<text class="ts" x="24" y="112" dominant-baseline="middle">TLS 1.3 全握手</text>
+<rect class="b3" x="190" y="98" width="267" height="28" rx="5"/>
+<text class="ts" x="323" y="112" text-anchor="middle" dominant-baseline="middle">TCP 1 个加 TLS 1 个，共 2 个 RTT</text>
+<text class="ts" x="24" y="148" dominant-baseline="middle">TLS 1.3 会话恢复</text>
+<rect class="b2" x="190" y="134" width="267" height="28" rx="5"/>
+<text class="ts" x="323" y="148" text-anchor="middle" dominant-baseline="middle">同样 2 个 RTT，但省掉了证书传输</text>
+<text class="ts" x="24" y="184" dominant-baseline="middle">0-RTT 恢复</text>
+<rect class="b2" x="190" y="170" width="134" height="28" rx="5"/>
+<text class="ts" x="336" y="184" dominant-baseline="middle">1 个 RTT，数据跟着第一个包就走</text>
+<text class="ta" x="380" y="220" text-anchor="middle">RTT 100 毫秒时，从 300 降到 100，首字节快两百毫秒</text>
+<rect class="bg" x="40" y="234" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="251" text-anchor="middle" dominant-baseline="middle">但 0-RTT 的数据可以被重放，这是协议层面无法消除的</text>
+</svg>
+<figcaption>图 3：最后一行省下的那个 RTT，是用一条安全性让步换来的</figcaption>
+</figure>
+
+**0-RTT 的重放风险是设计上的，不是实现 bug。** 攻击者录下那个 0-RTT 的包，之后原样重发，服务器无法区分它是不是重复——因为还没有建立任何新的随机性。
+
+所以规则很明确：
+
+```text
+可以放进 0-RTT 的：GET 这类幂等请求
+绝对不能放的：下单、转账、任何会改变状态的操作
+```
+
+Nginx 的配置里这是两个独立开关：
+
+```nginx
+ssl_early_data on;          # 允许 0-RTT
+proxy_set_header Early-Data $ssl_early_data;   # 把标记传给后端
+```
+
+**第二行是关键**：后端必须知道「这个请求来自 0-RTT」，才能对非幂等操作返回 425 让客户端用正常握手重试。只开第一行不传标记，等于把重放风险直接暴露给了业务。
+
+另外两个相关的点：
+
+- **会话票据也要轮换。** 票据密钥如果长期不变，拿到它就能解密所有历史会话——**前向保密就没了**。Nginx 默认每小时轮换，多机部署时要共享密钥，否则命中率会很低。
+- **恢复握手省的主要是证书传输**。一条证书链两三 KB，在移动网络上这部分的传输时间有时比那个 RTT 还长。所以即使 RTT 数一样，恢复握手也明显更快。
+''')
 )
 
 write(
@@ -385,22 +592,97 @@ write(
    '支持 Upgrade、使用 HTTP/1.1，并设置大于心跳间隔的读超时。'),
   ('为什么长连接消息要有序号？',
    '重连后可根据 lastSeq 补发增量，避免丢失消息或全量刷新。')],
- example=('Nginx 最小配置', '''```nginx
-location /ws/ {
+ example=('Nginx 最小配置', r'''
+WebSocket 反向代理最少要四行：
+
+```nginx
+location /ws {
     proxy_pass http://backend;
-    proxy_http_version 1.1;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";
-    proxy_read_timeout 300s;
+    proxy_http_version 1.1;                    # 必须，默认 1.0 不支持升级
+    proxy_set_header Upgrade $http_upgrade;    # 透传升级请求
+    proxy_set_header Connection "upgrade";     # 必须是 upgrade
+    proxy_read_timeout 3600s;                  # 默认 60 秒，长连接会被切断
 }
-```'''),
- advanced=('连接状态与水平扩展', '''WebSocket 连接有状态，单实例重启会导致全部客户端重连。工程做法：
+```
 
-- 把 session 状态放到 Redis 等外部存储；
-- 用消息广播总线把消息投到持有目标连接的实例；
-- 客户端重连时带 lastSeq 做增量补齐。
+**四行里每一行少了都有具体症状：**
 
-这样实例可以自由扩缩容，而不会出现「消息只发到了另一个实例」。''')
+| 少了哪行 | 症状 |
+| --- | --- |
+| `proxy_http_version 1.1` | 握手直接失败，返回 400 |
+| `Upgrade` 头 | 后端收不到升级请求，当成普通 HTTP |
+| `Connection "upgrade"` | 同上，而且很多实现会静默降级 |
+| **`proxy_read_timeout`** | **握手成功，但连接每 60 秒断一次** |
+
+**最后一行最难查**，因为它不是「连不上」而是「用着用着断了」，而且时间点非常规律——**看到「正好一分钟断一次」就该想到这个默认值**。
+
+握手本身是一次特殊的 HTTP 请求：
+
+```text
+GET /ws HTTP/1.1
+Upgrade: websocket
+Connection: Upgrade
+Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==
+Sec-WebSocket-Version: 13
+
+HTTP/1.1 101 Switching Protocols
+Upgrade: websocket
+Connection: Upgrade
+Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+```
+
+**101 之后这条 TCP 连接就不再是 HTTP 了**，双方按 WebSocket 帧格式收发。所以之前基于 HTTP 的那些中间件（缓存、按 URL 路由、WAF 规则）从这一刻起全部失效——**这是部署 WebSocket 时最容易被忽略的影响**。
+'''),
+ advanced=('连接状态与水平扩展', r'''
+长连接把「无状态服务」这个前提打破了：
+
+<figure class="fig">
+<svg viewBox="0 0 760 282" class="dg" role="img" aria-label="图 3：长连接场景下消息推送需要跨实例路由">
+<text class="th" x="380" y="28" text-anchor="middle">用户连在哪台机器上，是一份必须维护的状态</text>
+<rect class="b1" x="30" y="66" width="140" height="40" rx="8"/>
+<text class="ts" x="100" y="86" text-anchor="middle" dominant-baseline="middle">用户 A</text>
+<line class="l" x1="170" y1="86" x2="198" y2="86" marker-end="url(#arr)"/>
+<rect class="b2" x="200" y="66" width="140" height="40" rx="8"/>
+<text class="ts" x="270" y="86" text-anchor="middle" dominant-baseline="middle">实例 1</text>
+<rect class="b1" x="30" y="128" width="140" height="40" rx="8"/>
+<text class="ts" x="100" y="148" text-anchor="middle" dominant-baseline="middle">用户 B</text>
+<line class="l" x1="170" y1="148" x2="198" y2="148" marker-end="url(#arr)"/>
+<rect class="b3" x="200" y="128" width="140" height="40" rx="8"/>
+<text class="ts" x="270" y="148" text-anchor="middle" dominant-baseline="middle">实例 2</text>
+<text class="ta" x="470" y="100" text-anchor="middle">A 要给 B 发消息</text>
+<text class="ts" x="470" y="124" text-anchor="middle">实例 1 手里没有 B 的连接</text>
+<line class="la" x1="340" y1="100" x2="420" y2="150" marker-end="url(#arr-a)"/>
+<rect class="b5" x="430" y="156" width="290" height="40" rx="8"/>
+<text class="ts" x="575" y="176" text-anchor="middle" dominant-baseline="middle">要靠消息总线转给实例 2</text>
+<text class="ta" x="380" y="226" text-anchor="middle">于是多出两样东西：连接注册表，和实例之间的消息通道</text>
+<rect class="bg" x="40" y="240" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="257" text-anchor="middle" dominant-baseline="middle">这两样都要和连接的建立与断开保持同步，而断开常常是静默的</text>
+</svg>
+<figcaption>图 3：无状态服务可以随便扩容，有连接状态的服务不行</figcaption>
+</figure>
+
+**最后那句「断开常常是静默的」是最大的麻烦。** 客户端网络切换、手机息屏、中间 NAT 回收映射，这些都不会产生 FIN——服务端以为连接还在，注册表里还写着「用户 B 在实例 2」，而实际上消息发出去石沉大海。
+
+所以这类系统必须有三样东西：
+
+```text
+心跳       双向，通常 30 秒一次，连续两三次没响应就判定断开
+注册表 TTL 注册信息自带过期时间，实例挂了也能自动清理
+幂等与补偿 消息推送失败要能重试，或者落库等客户端重连后拉取
+```
+
+**第三行往往被低估。** 推送失败不可能完全避免（客户端刚好在断开的瞬间），所以「推送」不能是唯一的送达手段，必须配一个「重连后拉取未读」的兜底。**只有推送没有拉取的系统，一定会丢消息。**
+
+容量上也要重新算账：
+
+```text
+10 万长连接，每条连接的内核缓冲加应用对象约 20 KB
+→ 2 GB 内存，还没算业务数据
+再加上每条连接的心跳：10 万 × 2 次/分钟 = 3333 QPS 的纯开销
+```
+
+**这就是长连接服务的基础成本**——还一条消息都没发呢。所以单实例的连接数上限通常是内存决定的，而不是 CPU。
+''')
 )
 
 print('application done')

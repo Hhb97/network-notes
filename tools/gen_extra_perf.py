@@ -167,20 +167,111 @@ write(
    '互补：抓包看链路上的字节，eBPF 看本机进程与内核行为；跨设备问题仍需抓包。'),
   ('生产使用 eBPF 要注意什么？',
    '权限与内核版本、CPU 开销、事件采样与聚合，以及可回滚的开关。')],
- example=('定位疯狂重连', '''```bash
-tcpconnect.bt
-# PID   COMM        SRC   DST           PORT  RESULT
-# 12345 java        10.0.0.5  10.0.0.9  5432  -110 (ETIMEDOUT)
+ example=('定位疯狂重连', r'''
+现象：某服务的连接数曲线锯齿状抖动，但日志里什么都没有。用 bcc 工具直接看谁在建连：
+
+```bash
+# 每建立一条 TCP 连接打一行，带进程名
+tcpconnect -t
 ```
 
-按 PID 聚合后发现某个服务实例贡献了 90% 的失败 connect，问题定位到该实例的连接池配置。'''),
- advanced=('XDP 与包处理', '''XDP 在网络驱动收到包的最早阶段运行 eBPF 程序，可以：
+```text
+TIME     PID    COMM        SADDR          DADDR          DPORT
+0.000    8821   java        10.0.1.5       10.0.2.9       6379
+0.021    8821   java        10.0.1.5       10.0.2.9       6379
+0.043    8821   java        10.0.1.5       10.0.2.9       6379
+...
+```
 
-- 高速丢包（DDoS 防护）；
-- 负载均衡与转发；
-- 采集流量统计。
+**每 20 毫秒一条，也就是每秒 50 次新连接——而目标是 Redis，本该用连接池。**
 
-因为发生在内核网络栈之前，性能极高，但能访问的信息也有限。复杂协议分析仍要在 socket/TCP 层做。''')
+顺着查下去：
+
+```bash
+# 看是不是对端在断
+tcpaccept -t                # 对端视角：谁在连进来
+tcpretrans                  # 有没有重传
+tcplife                     # 每条连接活了多久
+```
+
+`tcplife` 给出了决定性证据：
+
+```text
+PID   COMM  LADDR     LPORT RADDR     RPORT TX_KB RX_KB MS
+8821  java  10.0.1.5  51234 10.0.2.9  6379     0     0  1.2
+8821  java  10.0.1.5  51236 10.0.2.9  6379     0     0  1.1
+```
+
+**连接只活了 1 毫秒，而且一个字节都没传。** 这排除了「连上去发完就关」，指向连接池配置——池子大小是 0 或者校验逻辑每次都新建连接。
+
+**eBPF 工具在这里的价值，是它看到了应用日志里没有的东西。** 应用层只知道「我调用了 Redis」，不知道底下建了多少条连接。而 `netstat` 这类工具只能看到某个瞬间的快照，这种毫秒级建连关连的模式根本抓不到。
+
+几个常用工具的分工：
+
+| 工具 | 回答什么 |
+| --- | --- |
+| `tcpconnect` | 谁在主动建连，建到哪 |
+| `tcpaccept` | 谁在连进来 |
+| **`tcplife`** | **每条连接活了多久、传了多少** |
+| `tcpretrans` | 哪些连接在重传 |
+| `tcpdrop` | 内核在哪一行代码丢了包 |
+'''),
+ advanced=('XDP 与包处理', r'''
+eBPF 能挂在内核网络路径的多个位置，挂得越早开销越小、能做的越少：
+
+<figure class="fig">
+<svg viewBox="0 0 760 282" class="dg" role="img" aria-label="图 3：eBPF 在网络路径上的几个挂载点及其能力差异">
+<text class="th" x="380" y="28" text-anchor="middle">挂在哪一段，决定了开销和能力</text>
+<rect class="b2" x="30" y="66" width="150" height="44" rx="8"/>
+<text class="ts" x="105" y="82" text-anchor="middle" dominant-baseline="middle">XDP</text>
+<text class="ts" x="105" y="100" text-anchor="middle" dominant-baseline="middle">驱动收包处</text>
+<line class="l" x1="180" y1="88" x2="208" y2="88" marker-end="url(#arr)"/>
+<rect class="b3" x="210" y="66" width="150" height="44" rx="8"/>
+<text class="ts" x="285" y="82" text-anchor="middle" dominant-baseline="middle">TC</text>
+<text class="ts" x="285" y="100" text-anchor="middle" dominant-baseline="middle">流量控制层</text>
+<line class="l" x1="360" y1="88" x2="388" y2="88" marker-end="url(#arr)"/>
+<rect class="b1" x="390" y="66" width="150" height="44" rx="8"/>
+<text class="ts" x="465" y="82" text-anchor="middle" dominant-baseline="middle">协议栈</text>
+<text class="ts" x="465" y="100" text-anchor="middle" dominant-baseline="middle">完整处理</text>
+<line class="l" x1="540" y1="88" x2="568" y2="88" marker-end="url(#arr)"/>
+<rect class="b5" x="570" y="66" width="160" height="44" rx="8"/>
+<text class="ts" x="650" y="82" text-anchor="middle" dominant-baseline="middle">socket</text>
+<text class="ts" x="650" y="100" text-anchor="middle" dominant-baseline="middle">应用可见</text>
+<text class="ts" x="105" y="138" text-anchor="middle">最快，还没分配 skb</text>
+<text class="ts" x="285" y="138" text-anchor="middle">有 skb，能改能重定向</text>
+<text class="ts" x="465" y="138" text-anchor="middle">能看连接状态</text>
+<text class="ts" x="650" y="138" text-anchor="middle">能看到应用上下文</text>
+<text class="ta" x="380" y="180" text-anchor="middle">XDP 每秒能处理上千万包，但它连这个包属于哪条连接都不知道</text>
+<rect class="bg" x="40" y="196" width="680" height="78" rx="9"/>
+<text class="th" x="380" y="216" text-anchor="middle">所以用途是分开的</text>
+<text class="ts" x="380" y="240" text-anchor="middle">XDP 做抗 DDoS 和负载均衡：按包头特征快速丢弃或转发</text>
+<text class="ts" x="380" y="262" text-anchor="middle">TC 和 socket 层做策略与观测：需要连接状态和进程信息</text>
+</svg>
+<figcaption>图 3：性能和信息量成反比，这在整条路径上都成立</figcaption>
+</figure>
+
+**XDP 的性能来自「什么都还没做」**：包刚从网卡 DMA 进来，内核还没分配 `sk_buff`（那是每个包几百字节的内存分配加初始化）。在这里丢包，成本接近零。
+
+```text
+普通 iptables 丢包     约 1 到 2 Mpps
+XDP 丢包               10 Mpps 以上，单核
+```
+
+抗 DDoS 时这个差距是决定性的——**用 iptables 扛不住的流量，XDP 能扛住**。
+
+XDP 程序的返回值就是动作：
+
+```text
+XDP_DROP      丢弃，最快
+XDP_PASS      交给协议栈正常处理
+XDP_TX        从同一张网卡发回去（可以做简单的负载均衡）
+XDP_REDIRECT  转发到另一张网卡或另一个 CPU
+```
+
+**但它的限制也很硬：** 没有连接跟踪、没有分片重组、看不到进程信息。想做「只允许已建立连接的回包」这种状态化规则，XDP 本身做不到，要么自己在 eBPF map 里维护状态，要么交给上层。
+
+**所以实际部署常常是分层的**：XDP 先把明显的垃圾流量（源地址伪造、超大包、黑名单）丢掉，剩下的交给 TC 或协议栈做精细处理。**每一层处理它最擅长的那部分，而不是指望一层解决全部。**
+''')
 )
 
 write(
@@ -239,23 +330,97 @@ write(
    '防止用户自行标记高优先级， QoS 策略应由网络管理员控制。'),
   ('为什么 QoS 在公网端到端不可靠？',
    '运营商常重置或忽略 DSCP；QoS 通常只在自己可控的网络域内生效。')],
- example=('查看队列', '''```bash
+ example=('查看队列', r'''
+```bash
+# 看接口上挂了什么排队规则，以及它的统计
 tc -s qdisc show dev eth0
-# 看 backlog、dropped、overlimits
-
-cat /proc/net/psched
 ```
 
-队列持续有 backlog 且 dropped 增长，说明整形与拥塞策略需要调整。'''),
- advanced=('ECN 与 PFC 的配合', '''ECN 在 IP 头标记「经历拥塞」而不丢包，TCP 接收方通过 ACK 回传，发送方降速。
+```text
+qdisc fq_codel 8001: root refcnt 2 limit 10240p flows 1024 quantum 1514
+ target 5ms interval 100ms memory_limit 32Mb ecn
+ Sent 8234567890 bytes 6123456 pkt (dropped 1823, overlimits 0 requeues 42)
+ backlog 0b 0p requeues 42
+   maxpacket 1514 drop_overlimit 0 new_flow_count 83621 ecn_mark 921
+```
 
-PFC 在二层按优先级暂停流量，实现无损，但：
+**几个数要会读：**
 
-- 暂停可能向上游传播，造成拥塞树；
-- 某些场景会形成死锁（PFC deadlock）；
-- 需要 ECN 提前降速，减少 PFC 触发频率。
+| 字段 | 含义 | 异常时说明什么 |
+| --- | --- | --- |
+| `dropped` | 主动丢弃数 | CoDel 正常工作就会有，不是故障 |
+| `backlog` | 当前队列里积压 | 持续大于 0 说明出口在排队 |
+| `drop_overlimit` | 因超过 limit 被丢 | 不为 0 说明队列上限太小 |
+| **`ecn_mark`** | **打了 ECN 标记的包数** | **有值说明 ECN 在生效** |
 
-RDMA/RoCE 网络必须同时设计两者。''')
+**`dropped` 不为 0 不等于有问题。** `fq_codel` 的工作方式就是「队列里待太久就丢一个，给发送方降速信号」——这 1823 个丢包是它在正常履职。真正要看的是 `drop_overlimit`，那才是队列被撑爆。
+
+配置优先级队列：
+
+```bash
+# 三个优先级带，低延迟流量走 band 0
+tc qdisc add dev eth0 root handle 1: prio bands 3
+# 按 DSCP 标记分流
+tc filter add dev eth0 parent 1: protocol ip prio 1 \
+   u32 match ip tos 0xb8 0xfc flowid 1:1
+```
+
+**`prio` 是严格优先级：只要 band 0 有包，band 1 和 2 就一个都发不出去。** 这带来一个风险：
+
+```text
+band 0 的流量如果持续占满带宽
+→ band 1 和 2 完全饿死，不是变慢而是彻底不通
+```
+
+**所以严格优先级一定要配合限速**，给高优先级流量设一个带宽上限（比如不超过 30%），剩下的留给其他队列。只配优先级不配限速，是 QoS 配置里最常见的事故来源。
+'''),
+ advanced=('ECN 与 PFC 的配合', r'''
+拥塞信号有两种发法，各自解决不同问题：
+
+<figure class="fig">
+<svg viewBox="0 0 760 282" class="dg" role="img" aria-label="图 3：ECN 端到端标记与 PFC 逐跳反压的作用范围不同">
+<text class="th" x="380" y="28" text-anchor="middle">两种拥塞信号，作用范围完全不同</text>
+<rect class="bg" x="30" y="52" width="330" height="152" rx="10"/>
+<text class="th" x="195" y="74" text-anchor="middle">ECN 端到端标记</text>
+<text class="ts" x="195" y="104" text-anchor="middle">队列变长时在包头打一个标记</text>
+<text class="ts" x="195" y="128" text-anchor="middle">接收端回传给发送端</text>
+<text class="ts" x="195" y="152" text-anchor="middle">发送端降速</text>
+<text class="ta" x="195" y="180" text-anchor="middle">反应慢一个往返，但只影响那条流</text>
+<rect class="bg" x="400" y="52" width="330" height="152" rx="10"/>
+<text class="th" x="565" y="74" text-anchor="middle">PFC 逐跳反压</text>
+<text class="ts" x="565" y="104" text-anchor="middle">队列快满时给上一跳发暂停帧</text>
+<text class="ts" x="565" y="128" text-anchor="middle">上一跳立刻停发</text>
+<text class="ts" x="565" y="152" text-anchor="middle">实现真正的零丢包</text>
+<text class="ta" x="565" y="180" text-anchor="middle">反应快，但会连带暂停无辜的流</text>
+<text class="ta" x="380" y="228" text-anchor="middle">PFC 的暂停会一跳跳往回传，严重时整个网络停住</text>
+<rect class="bg" x="40" y="242" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="259" text-anchor="middle" dominant-baseline="middle">所以实践是 ECN 为主、PFC 只做最后兜底</text>
+</svg>
+<figcaption>图 3：PFC 的「零丢包」是用「可能连累全网」换来的</figcaption>
+</figure>
+
+**PFC 的风险要具体说清楚**，因为它在 RDMA 网络里是必选项：
+
+```text
+交换机 A 的某个队列快满 → 给上游 B 发 PAUSE
+B 停发 → B 自己的队列开始涨 → B 给上游 C 发 PAUSE
+C 停发 → ……
+```
+
+这叫**拥塞扩散**。更糟的情况是形成环路：A 等 B、B 等 C、C 又等 A，整个网络死锁，谁都发不出去。**这在生产的 RDMA 集群里真实发生过，而且很难自愈——通常要人工重启交换机端口。**
+
+所以正确的配法是分层的：
+
+```text
+主力机制   ECN + DCQCN：队列刚开始涨就标记，发送端提前降速
+兜底机制   PFC：阈值设在很高的位置，只有 ECN 完全来不及时才触发
+防死锁     配 PFC 看门狗，检测到长时间暂停就强制丢弃并告警
+```
+
+**三条里第三条最容易漏。** 看门狗的作用是「宁可丢包，也不要死锁」——它承认了 PFC 的零丢包目标在极端情况下必须放弃。
+
+还有一个常见的配置错误：**ECN 阈值设得比 PFC 阈值还高**。这样 PFC 会先触发，ECN 永远没机会工作，等于只开了兜底机制。两个阈值的顺序必须是「ECN 先、PFC 后」，而且中间要留足够的缓冲——**这个间距要能覆盖一个 RTT 内还会到达的流量**，否则 ECN 的降速信号还没生效，PFC 就已经被触发了。
+''')
 )
 
 write(
@@ -313,16 +478,104 @@ write(
    'veth → 网桥 → 宿主转发 → SNAT/MASQUERADE → 外部网络。'),
   ('K8s 网络模型对 Pod 通信的要求是什么？',
    'Pod 之间无需 NAT 即可通信；跨节点可用 Overlay、BGP 路由或 eBPF 实现。')],
- example=('进容器命名空间抓包', '''```bash
-PID=$(docker inspect -f '{{.State.Pid}}' mycontainer)
-nsenter -t $PID -n ip addr
-nsenter -t $PID -n tcpdump -i eth0 -nn port 80
+ example=('进容器命名空间抓包', r'''
+容器里通常没有 `tcpdump`，装一个又会污染镜像。正确做法是**在宿主机上进它的网络命名空间**：
+
+```bash
+# 1 拿到容器的主进程 PID
+PID=$(docker inspect -f '{{.State.Pid}}' my-container)
+
+# 2 用宿主机的 tcpdump，在容器的网络命名空间里抓
+sudo nsenter -t $PID -n tcpdump -i eth0 -nn port 8080
 ```
 
-在宿主与容器两侧同时抓包，能判断丢包发生在 veth 之前还是之后。'''),
- advanced=('iptables 与 eBPF 路径', '''传统 kube-proxy 用 iptables/IPVS 实现 Service 负载均衡，规则数量随 Service 增长，匹配成本上升。
+**关键是 `-n` 只进网络命名空间，不进挂载命名空间**——所以用的是宿主机的文件系统和二进制，容器里有没有 tcpdump 完全无关。
 
-eBPF 方案（Cilium 等）在内核钩子里直接查 map，性能更好、连接 tracked 更灵活。但复杂度转移到内核版本、BPF 程序与可观测性上。选择时要评估团队能力与排障工具链。''')
+Kubernetes 下同理：
+
+```bash
+PID=$(crictl inspect --output go-template \
+      --template '{{.info.pid}}' $CONTAINER_ID)
+sudo nsenter -t $PID -n tcpdump -i eth0 -nn -w /tmp/pod.pcap
+```
+
+**其他几个常用的命名空间内命令：**
+
+```bash
+nsenter -t $PID -n ip addr          # 容器看到的网卡和地址
+nsenter -t $PID -n ss -tanp         # 容器里的连接
+nsenter -t $PID -n iptables -L -n   # 容器自己的规则（如果有）
+nsenter -t $PID -n ip route         # 容器的路由表
+```
+
+还有一个更省事的办法，**从宿主机直接找到容器的 veth**：
+
+```bash
+# 容器内看 eth0 的 iflink
+nsenter -t $PID -n cat /sys/class/net/eth0/iflink
+# 输出比如 42
+
+# 宿主机上找 ifindex 为 42 的网卡
+ip link | grep '^42:'
+# 42: vethabc123@if41 ...
+```
+
+**找到之后就可以在宿主机上直接 `tcpdump -i vethabc123`**，连 `nsenter` 都省了。这在需要长时间抓包、或者容器会反复重启的场景下更稳——**veth 的名字在容器生命周期内不变，而 PID 会变。**
+'''),
+ advanced=('iptables 与 eBPF 路径', r'''
+容器网络的转发路径，不同实现差别很大，而这直接影响规模上限：
+
+<figure class="fig">
+<svg viewBox="0 0 760 282" class="dg" role="img" aria-label="图 3：iptables 链式匹配与 eBPF 哈希查找在规模上的差异">
+<text class="th" x="380" y="28" text-anchor="middle">服务数量涨上去之后，差别才显出来</text>
+<rect class="bg" x="30" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="195" y="74" text-anchor="middle">iptables 模式</text>
+<text class="ts" x="195" y="104" text-anchor="middle">每个服务每个后端一条规则</text>
+<text class="ts" x="195" y="128" text-anchor="middle">匹配是顺着链一条条往下走</text>
+<text class="ts" x="195" y="152" text-anchor="middle">规则数线性增长，延迟跟着涨</text>
+<text class="ta" x="195" y="180" text-anchor="middle">几千个服务就有几万条规则</text>
+<rect class="bg" x="400" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="565" y="74" text-anchor="middle">eBPF 模式</text>
+<text class="ts" x="565" y="104" text-anchor="middle">服务和后端放在哈希表里</text>
+<text class="ts" x="565" y="128" text-anchor="middle">一次查表就定位</text>
+<text class="ts" x="565" y="152" text-anchor="middle">规模增长不影响单次查找</text>
+<text class="ta" x="565" y="180" text-anchor="middle">还能绕过一部分协议栈</text>
+<text class="ta" x="380" y="226" text-anchor="middle">小集群两者没区别，大集群差的不只是延迟，还有规则下发时间</text>
+<rect class="bg" x="40" y="240" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="257" text-anchor="middle" dominant-baseline="middle">几万条 iptables 规则全量刷新一次要几秒，期间转发会抖动</text>
+</svg>
+<figcaption>图 3：最后那句往往比转发延迟本身更致命</figcaption>
+</figure>
+
+**「规则下发时间」这件事值得单独讲。** iptables 的更新不是增量的——改一条规则，整张表要重新加载。规则到几万条时：
+
+```text
+一次全量刷新       几秒
+Pod 频繁扩缩容     刷新排队，新 Pod 的流量要等好几秒才通
+症状               「扩容了但新实例收不到流量」
+```
+
+三种模式的对比：
+
+| 模式 | 查找复杂度 | 更新代价 | 适用规模 |
+| --- | --- | --- | --- |
+| iptables | 线性 | 全量刷新 | 几百个服务以内 |
+| **IPVS** | **哈希，常数** | **增量更新** | **几千个服务** |
+| eBPF | 哈希，常数 | 增量更新 map | 更大，且路径更短 |
+
+**IPVS 是最容易切换的中间选项**：kube-proxy 改个启动参数就行，不用换 CNI。它解决了上面两个问题的大部分，代价很小。
+
+eBPF 模式（比如 Cilium 的 kube-proxy replacement）额外的优势是**路径更短**：
+
+```text
+传统路径   网卡 → 协议栈 → iptables → 路由 → veth → 容器协议栈
+eBPF 路径  网卡 → eBPF 程序直接改写目标并重定向 → 容器
+```
+
+**省掉的是宿主机侧的一整段协议栈处理。** 在东西向流量很大的集群里，这部分 CPU 占比能到个位数百分点——不算惊人，但对高密度部署是实打实的省。
+
+**代价是调试变难**：`iptables -L` 看不到任何东西，排查要用 `cilium monitor` 这类专用工具，而且内核版本要求高。**这是又一次「性能换可观测性」的取舍**，和前面 XDP 那一页是同一个权衡。
+''')
 )
 
 write(
@@ -385,22 +638,103 @@ write(
    '大量短连接、客户端重连风暴或超时过短导致条目堆积。'),
   ('为什么复盘要记录被排除的假设？',
    '避免下次重复排查，同时让后来者理解结论的确定性来源。')],
- example=('案例 A 的证据链', '''```text
-14:02 VPN 上线
-14:10 用户反馈上传卡住
-14:12 ping -s 1472 失败 / ping -s 1200 成功
-14:15 tcpdump 看到 ICMP frag-needed 被丢弃
-14:25 隧道 MTU 1400 → 1360，MSS Clamping 开启
-14:31 上传恢复
-```'''),
- advanced=('把事故变成测试',
- '''每次事故都应沉淀为：
+ example=('案例 A 的证据链', r'''
+一次真实排查的完整证据链，每一步都在缩小范围：
 
-- 一条监控规则（能提前发现）；
-- 一个回归用例（能复现症状）；
-- 一条配置基线（防止手工漂移）。
+```text
+10:02  告警：订单服务 P99 从 80 ms 涨到 2.1 s
+10:04  确认影响面：只有订单服务，同机房其他服务正常
+       → 排除机房级、网络设备级问题
+10:06  看订单服务的下游：Redis 和数据库自身指标都正常
+       → 排除下游
+10:09  ss -tan | grep TIME_WAIT | wc -l → 5 万多，端口接近耗尽
+       → 指向连接管理
+10:12  tcplife 确认：到数据库的连接平均只活 3 毫秒
+       → 连接池失效了
+10:15  查变更记录：09:58 有一次发布，改了数据源配置
+       → 时间对得上
+10:18  回滚，P99 恢复到 85 ms
+```
 
-如果事故复盘没有产出这三样，下次大概率还会以另一种形式重现。''')
+**每一步都在排除，而不是在猜。** 三个关键节点：
+
+| 步骤 | 排除/确认了什么 | 用的证据 |
+| --- | --- | --- |
+| 10:04 | 排除基础设施层面 | 影响面只有一个服务 |
+| 10:06 | 排除下游依赖 | 下游自身指标正常 |
+| **10:15** | **确认根因** | **变更时间和告警时间对得上** |
+
+**最后一步是整条链里最重要的。** 前面几步都只建立了「相关」，变更记录才提供了「因果」——**没有这一步，回滚就只是碰运气，而且下次还会再发生。**
+
+**能在 16 分钟内定位，靠的是三样事前就位的东西：**
+
+```text
+分服务的 P99 指标     让 10:04 只花了两分钟
+下游调用耗时埋点       让 10:06 能直接排除下游
+变更记录与时间戳       让 10:15 能对上因果
+```
+
+**三样都是事前准备，事中补不了。** 所以复盘真正的产出往往不是「这次怎么修的」，而是「下次要更快，现在还缺哪块数据」。
+'''),
+ advanced=('把事故变成测试', r'''
+事故的价值在于它暴露了一个你没想到的失败模式，而这个模式值得被固化下来：
+
+<figure class="fig">
+<svg viewBox="0 0 760 276" class="dg" role="img" aria-label="图 3：从事故到自动化测试的闭环">
+<text class="th" x="380" y="28" text-anchor="middle">一次事故，应该留下三样东西</text>
+<rect class="b4" x="30" y="62" width="150" height="44" rx="8"/>
+<text class="ts" x="105" y="84" text-anchor="middle" dominant-baseline="middle">事故</text>
+<line class="l" x1="180" y1="84" x2="208" y2="84" marker-end="url(#arr)"/>
+<rect class="b3" x="210" y="62" width="160" height="44" rx="8"/>
+<text class="ts" x="290" y="78" text-anchor="middle" dominant-baseline="middle">根因与时间线</text>
+<text class="ts" x="290" y="96" text-anchor="middle" dominant-baseline="middle">复盘产出</text>
+<line class="l" x1="370" y1="84" x2="398" y2="84" marker-end="url(#arr)"/>
+<rect class="b2" x="400" y="62" width="160" height="44" rx="8"/>
+<text class="ts" x="480" y="78" text-anchor="middle" dominant-baseline="middle">一个会失败的</text>
+<text class="ts" x="480" y="96" text-anchor="middle" dominant-baseline="middle">自动化测试</text>
+<line class="l" x1="560" y1="84" x2="588" y2="84" marker-end="url(#arr)"/>
+<rect class="b1" x="590" y="62" width="140" height="44" rx="8"/>
+<text class="ts" x="660" y="84" text-anchor="middle" dominant-baseline="middle">进 CI</text>
+<text class="ta" x="380" y="138" text-anchor="middle">没有第三步，同一个坑几个月后还会再踩一次</text>
+<rect class="bg" x="40" y="154" width="680" height="112" rx="9"/>
+<text class="th" x="380" y="174" text-anchor="middle">三样东西各自的作用</text>
+<text class="ts" x="380" y="198" text-anchor="middle">修复：让这次的问题消失</text>
+<text class="ts" x="380" y="220" text-anchor="middle">监控：让下次同类问题被更早发现</text>
+<text class="ts" x="380" y="242" text-anchor="middle">测试：让这个问题不可能再被引入</text>
+<text class="ta" x="380" y="262" text-anchor="middle">只做第一条的复盘，等于什么都没做</text>
+</svg>
+<figcaption>图 3：修复止血，监控缩短发现时间，测试才是真正的闭环</figcaption>
+</figure>
+
+**接着上面那个连接池的案例，三样东西分别长什么样：**
+
+```text
+修复   回滚配置，并修正数据源的连接池参数
+监控   加一条告警：到数据库的新建连接速率超过阈值就报
+测试   集成测试里断言「跑完 100 次查询后，新建连接数小于 5」
+```
+
+**第三条最有价值，也最容易被跳过。** 它把一件「人要记得的事」变成了「机器会检查的事」——人员会流动，记忆会褪色，CI 不会。
+
+网络相关的失败模式特别适合做成测试，因为它们大多能用工具注入：
+
+| 失败模式 | 怎么在测试里复现 |
+| --- | --- |
+| 下游超时 | `tc netem delay` 注入延迟 |
+| 丢包 | `tc netem loss 5%` |
+| 连接被拒 | 直接停掉依赖的容器 |
+| **连接泄漏** | **跑一轮压测后断言连接数** |
+| MTU 问题 | 把测试网络的 MTU 调小 |
+
+```bash
+# 注入 200 毫秒延迟和 5% 丢包，看服务能不能正常降级
+tc qdisc add dev eth0 root netem delay 200ms loss 5%
+# 测完记得删
+tc qdisc del dev eth0 root
+```
+
+**这类测试的断言不应该是「还能正常工作」，而应该是「以预期的方式失败」**——比如「在 3 秒内返回降级结果」，而不是「挂起 60 秒」。**能不能优雅地失败，才是这些测试真正要验证的东西。**
+''')
 )
 
 print('extra perf done')

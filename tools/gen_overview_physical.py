@@ -155,27 +155,83 @@ write(
    '真实包里的字段、顺序与时序比静态定义更容易理解，也更容易记住。'),
   ('做网络实验要注意什么？',
    '在隔离环境（容器/虚拟机）进行，记录时间点、过滤条件和环境，便于复现。')],
- example=('一次最小实验', '''```bash
-# 1. 看默认路由与本机地址
-ip route | head -5
-ip addr show
+ example=('一次最小实验', r'''
+三条命令，把四层全部看一遍：
 
-# 2. 解析一个域名
-dig example.com +short
+```bash
+# 1 应用层：看请求和响应的头
+curl -v https://example.com/ 2>&1 | head -30
 
-# 3. 看一次 TCP 连接的状态
-curl -sv https://example.com 2>&1 | grep -E "Connected|SSL|HTTP/"
+# 2 传输层：看连接状态与重传
+ss -tin dst example.com
 
-# 4. 抓 DNS 包
-sudo tcpdump -i any -nn port 53 -c 5
-```'''),
- advanced=('分层模型的局限', '''OSI 七层是教学模型，真实协议栈并不严格分层：
+# 3 网络层与链路层：看真实的包
+sudo tcpdump -ni any host example.com -c 20 -v
+```
 
-- HTTP/2 的帧层与 TLS 状态机交织；
-- TCP 的拥塞控制依赖 IP 层的 ECN 标记；
-- NAT 让传输层与网络层边界模糊。
+一次完整请求在 tcpdump 里大致是这样：
 
-把分层当**定位问题的方法**，而不是物理事实。遇到跨层现象时，以实际抓包为准。''')
+```text
+IP A.51234 > B.443: Flags [S],  seq 100        三次握手
+IP B.443 > A.51234: Flags [S.], seq 300, ack 101
+IP A.51234 > B.443: Flags [.],  ack 301
+IP A.51234 > B.443: Flags [P.], length 517     TLS ClientHello
+IP B.443 > A.51234: Flags [P.], length 2831    证书链
+...
+IP A.51234 > B.443: Flags [P.], length 230     加密后的 HTTP 请求
+IP B.443 > A.51234: Flags [P.], length 1448    响应，被分成多个段
+IP A.51234 > B.443: Flags [F.]                 四次挥手
+```
+
+**三个一眼就能看出来的事实：**
+
+- **HTTP 在抓包里是看不见的**，因为它在 TLS 里面。能看见的只有「有一个 230 字节的加密载荷」。
+- **一次 HTTPS 请求在真正发数据之前，已经来回了四五趟**：三次握手一趟，TLS 握手两趟。RTT 100 ms 的链路上，这就是 400 ms 还没开始传数据。
+- **响应被切成 1448 字节一段**，这个数是 MTU 1500 减去 IP 头 20 和 TCP 头 32（带选项）算出来的。
+
+**这三件事后面每一章都会再碰到**，所以第一次就该亲手看一遍，而不是只看图。
+'''),
+ advanced=('分层模型的局限', r'''
+七层模型是教学工具，真实协议栈对不上它：
+
+<figure class="fig">
+<svg viewBox="0 0 760 282" class="dg" role="img" aria-label="图 3：OSI 七层模型与真实协议栈的对应关系并不整齐">
+<text class="th" x="380" y="28" text-anchor="middle">模型很整齐，真实协议并不</text>
+<rect class="bg" x="30" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="195" y="74" text-anchor="middle">模型里</text>
+<text class="ts" x="195" y="104" text-anchor="middle">每层只和相邻层说话</text>
+<text class="ts" x="195" y="128" text-anchor="middle">每层职责互不重叠</text>
+<text class="ts" x="195" y="152" text-anchor="middle">换一层不影响别层</text>
+<text class="ta" x="195" y="180" text-anchor="middle">便于教学和讨论</text>
+<rect class="bg" x="400" y="52" width="330" height="150" rx="10"/>
+<text class="th" x="565" y="74" text-anchor="middle">现实中</text>
+<text class="ts" x="565" y="104" text-anchor="middle">TLS 卡在四层和七层之间</text>
+<text class="ts" x="565" y="128" text-anchor="middle">QUIC 把传输层搬进了用户态</text>
+<text class="ts" x="565" y="152" text-anchor="middle">NAT 改四层端口，却在三层设备上</text>
+<text class="ta" x="565" y="180" text-anchor="middle">跨层是常态，不是例外</text>
+<text class="ta" x="380" y="226" text-anchor="middle">所以「这属于第几层」这个问题，常常没有标准答案</text>
+<rect class="bg" x="40" y="240" width="680" height="34" rx="9"/>
+<text class="ts" x="380" y="257" text-anchor="middle" dominant-baseline="middle">分层的真正价值是「排查时能分段」，不是给协议归类</text>
+</svg>
+<figcaption>图 3：模型用来切分问题，不是用来给协议发身份证</figcaption>
+</figure>
+
+**分层在排查时的价值是实打实的**，因为它提供了一套二分法：
+
+```text
+能 ping 通吗         → 三层通不通
+能 telnet 到端口吗   → 四层通不通
+curl 返回什么        → 七层通不通
+```
+
+三步定位到哪一段出问题，比从头猜快得多。这才是该记住分层的理由。
+
+但**把分层当成教条就会出错**，几个常见的例子：
+
+- **「TLS 是第几层」没有意义。** 它既做握手协商（像会话层）又做加密（像表示层），还直接坐在 TCP 上（像应用层）。实际讨论时说「在 TCP 之上、HTTP 之下」就足够清楚。
+- **QUIC 更彻底。** 它把可靠传输、拥塞控制、加密全都放进了 UDP 载荷里，跑在用户态。按模型它是应用层，按职责它是传输层——**而这个分歧完全不影响任何工程决策**。
+- **中间盒子天天跨层。** NAT 网关改 IP 也改端口，负载均衡器读 HTTP 头来决定往哪转发。它们的存在本身就说明「每层只和相邻层说话」在现实中不成立。
+''')
 )
 
 write(
@@ -232,19 +288,70 @@ write(
    '职责隔离、接口明确，每层独立演进；排查问题时也能逐层定位。'),
   ('如何用分层定位「能 ping 通但网页打不开」？',
    '网络层通，问题更可能在传输层端口、TLS 证书或应用层 HTTP/DNS，继续逐层查。')],
- example=('HTTP 请求的分层字段', '''```text
-HTTP:  GET /index.html HTTP/1.1
-TCP:   src port 51234, dst port 443, seq, ack, flags
-IP:    src 192.168.1.10, dst 93.184.216.34, TTL 64
-Ethernet: src MAC aa:bb:..., dst MAC 网关 MAC, Type 0x0800
-```'''),
- advanced=('跨层耦合的现实', '''严格分层在现实中并不总是成立：
+ example=('HTTP 请求的分层字段', r'''
+一次 HTTP 请求在网线上的样子，从外到里剥开：
 
-- TLS 位于 TCP 与应用之间，但会改变记录大小与时序；
-- ECN 是 IP 层标记，却由 TCP 拥塞控制响应；
-- NAT 改写了传输层端口与网络层地址。
+```text
+以太网帧头      14 字节   目的 MAC、源 MAC、类型
+IP 头           20 字节   源 IP、目的 IP、TTL、协议号
+TCP 头          20 字节   源端口、目的端口、序号、确认号、窗口
+                        （带时间戳等选项时是 32 字节）
+HTTP 请求       约 400 字节  请求行 + 一堆头部
+以太网帧尾       4 字节   FCS 校验
+```
 
-因此遇到复杂问题时，要结合多层信息看抓包，而不是只盯着某一层。''')
+**算一下开销占比，结论很不一样：**
+
+| 载荷大小 | 协议开销 | 开销占比 |
+| --- | --- | --- |
+| 一个 API 响应 100 字节 | 58 字节 | **37%** |
+| 一个 HTTP 请求 400 字节 | 58 字节 | 13% |
+| 一个满 MTU 的数据段 1460 字节 | 58 字节 | **4%** |
+
+**小包是最亏的。** 加上以太网的前导码和帧间隙（20 字节），一个 100 字节载荷的包在线上要占 178 字节——**真正有用的只有 56%**。
+
+这解释了几件常见的事：
+
+- **为什么 API 要合并请求。** 十个 100 字节的请求是 1780 字节线上流量，合并成一个 1000 字节的批量请求只要 1078 字节，省了四成。
+- **为什么高性能场景在意 PPS 而不只是带宽。** 一张万兆网卡跑满 1460 字节大包只要 81 万 PPS，跑满 64 字节小包要 1488 万 PPS——**后者是前者的 18 倍，而带宽是一样的**。CPU 是按包处理的，所以小包场景先撞到的是 PPS 上限。
+- **为什么巨型帧（jumbo frame）在数据中心有用。** MTU 从 1500 提到 9000，同样的数据开销从 4% 降到 0.6%，而且包数降到六分之一。
+'''),
+ advanced=('跨层耦合的现实', r'''
+「每层独立」这个假设，在性能问题上几乎总是不成立：
+
+<figure class="fig">
+<svg viewBox="0 0 760 272" class="dg" role="img" aria-label="图 3：协议开销占比随载荷大小急剧变化">
+<text class="th" x="380" y="28" text-anchor="middle">同样 58 字节的头，占比差九倍</text>
+<text class="ts" x="24" y="76" dominant-baseline="middle">载荷 100 字节</text>
+<rect class="b4" x="190" y="62" width="180" height="28" rx="5"/>
+<rect class="b2" x="370" y="62" width="104" height="28" rx="5"/>
+<text class="ts" x="490" y="76" dominant-baseline="middle">头部占 37%</text>
+<text class="ts" x="24" y="112" dominant-baseline="middle">载荷 400 字节</text>
+<rect class="b4" x="190" y="98" width="60" height="28" rx="5"/>
+<rect class="b2" x="250" y="98" width="413" height="28" rx="5"/>
+<text class="ts" x="678" y="112" dominant-baseline="middle">13%</text>
+<text class="ts" x="24" y="148" dominant-baseline="middle">载荷 1460 字节</text>
+<rect class="b4" x="190" y="134" width="19" height="28" rx="5"/>
+<rect class="b2" x="209" y="134" width="470" height="28" rx="5"/>
+<text class="ts" x="690" y="148" dominant-baseline="middle">4%</text>
+<text class="ta" x="380" y="186" text-anchor="middle">红色是协议头，绿色是真正有用的数据</text>
+<rect class="bg" x="40" y="200" width="680" height="56" rx="9"/>
+<text class="ts" x="380" y="218" text-anchor="middle" dominant-baseline="middle">万兆网卡跑满大包要 81 万 PPS，跑满 64 字节小包要 1488 万</text>
+<text class="ts" x="380" y="240" text-anchor="middle" dominant-baseline="middle">带宽一样，但 CPU 是按包算的，小包先撞上处理能力的墙</text>
+</svg>
+<figcaption>图 3：带宽没打满但「已经跑不动了」，多半是撞上了 PPS</figcaption>
+</figure>
+
+跨层耦合的几个真实例子，每一个都让「换一层不影响别层」失效：
+
+**一、MTU 变了，上层要跟着改。** 走 VPN 隧道时 MTU 从 1500 降到 1400 左右，如果应用层仍按 1460 发，包会被分片或被丢（DF 位置了的话）。表现是「小请求正常，大请求超时」——**这是跨层问题里最经典的一种**。
+
+**二、TCP 的 Nagle 算法和应用的写模式打架。** 应用分两次写（先写头再写体），Nagle 会等第一个小包的 ACK 才发第二个，加上延迟确认就是 40 ms 的凭空延迟。解法要么开 `TCP_NODELAY`，要么应用层一次写完——**两层都能解决，但必须有一层动**。
+
+**三、加密改变了可观测性。** 全站 HTTPS 之后，中间设备看不到 HTTP 头，基于 URL 的缓存、路由、限流全部失效。这不是性能问题，是能力问题——**上层的一个决定，让下层的一整类功能消失了**。
+
+所以排查性能问题时，分层用来定位，但**不要假设问题只在一层**。「应用层慢」很可能是传输层窗口太小，而传输层窗口太小可能是因为链路层 MTU 不对。
+''')
 )
 
 write(
@@ -302,24 +409,75 @@ write(
    'C = B log2(1 + S/N)，给出有噪声信道的容量上界。'),
   ('物理层误码主要来自哪里？',
    '衰减、串扰、噪声与码间串扰；通过编码、屏蔽、均衡和纠错来缓解。')],
- example=('算一个信道容量', '''```text
-带宽 B = 3 kHz，信噪比 S/N = 30 dB = 1000
-
-C = 3000 × log2(1 + 1000) ≈ 3000 × 9.97 ≈ 29.9 kbps
-```
-
-若实际调制只支持 4 电平，奈奎斯特上限为：
+ example=('算一个信道容量', r'''
+香农公式给的是**理论上限**：
 
 ```text
-C = 2 × 3000 × log2(4) = 12 kbps
+C = B × log2(1 + SNR)
 ```
 
-实际速率受限于两者中较小的一个。'''),
- advanced=('信道容量与编码增益', '''现代通信通过纠错编码逼近香农极限：发送端加入冗余，接收端用算法恢复错误比特。
+一条 20 MHz 带宽、信噪比 30 dB 的无线信道：
 
-- 编码率越高（冗余越少），有效速率越高，但抗噪能力越差；
-- Wi-Fi 和 4G/5G 会根据信道质量动态选择调制阶数与编码率；
-- 信号差时速率自动下降，这正是「满格信号但网速变慢」的原因之一。''')
+```text
+30 dB → SNR = 10^(30/10) = 1000
+C = 20e6 × log2(1001)
+  = 20e6 × 9.97
+  ≈ 199 Mbps
+```
+
+**信噪比每降 10 dB，容量掉多少？**
+
+| 信噪比 | 线性值 | 容量 |
+| --- | --- | --- |
+| 30 dB | 1000 | 199 Mbps |
+| 20 dB | 100 | 133 Mbps |
+| 10 dB | 10 | 69 Mbps |
+| 0 dB | 1 | 20 Mbps |
+
+**不是线性的。** 从 30 掉到 20 只少三分之一，从 10 掉到 0 要少七成。这解释了无线网络的一个现象：**信号格数从满格掉到三格感觉不明显，从两格掉到一格就卡得厉害**。
+
+另一条实际推论：**加带宽比加功率划算**。容量对带宽是线性的，对信噪比只是对数的——
+
+```text
+带宽翻倍（20 → 40 MHz）      ：199 → 399 Mbps，翻倍
+发射功率翻倍（SNR +3 dB）     ：199 → 219 Mbps，只涨 10%
+```
+
+这就是 WiFi 每一代都在加信道带宽（20 → 40 → 80 → 160 MHz）而不是拼命加功率的原因——**后者受法规限制，而且收益是对数的**。
+'''),
+ advanced=('信道容量与编码增益', r'''
+实际速率永远达不到香农极限，差距在哪：
+
+<figure class="fig">
+<svg viewBox="0 0 760 272" class="dg" role="img" aria-label="图 3：香农极限与实际可达速率之间的差距">
+<text class="th" x="380" y="28" text-anchor="middle">理论上限与实际速率之间，差着三块</text>
+<text class="ts" x="24" y="76" dominant-baseline="middle">香农极限</text>
+<rect class="b2" x="190" y="62" width="500" height="28" rx="5"/>
+<text class="ts" x="440" y="76" text-anchor="middle" dominant-baseline="middle">199 Mbps</text>
+<text class="ts" x="24" y="112" dominant-baseline="middle">减去编码冗余</text>
+<rect class="b3" x="190" y="98" width="400" height="28" rx="5"/>
+<text class="ts" x="390" y="112" text-anchor="middle" dominant-baseline="middle">约 159 Mbps，纠错码要占两成</text>
+<text class="ts" x="24" y="148" dominant-baseline="middle">减去协议开销</text>
+<rect class="b3" x="190" y="134" width="330" height="28" rx="5"/>
+<text class="ts" x="355" y="148" text-anchor="middle" dominant-baseline="middle">约 132 Mbps，帧头与确认帧</text>
+<text class="ts" x="24" y="184" dominant-baseline="middle">减去介质竞争</text>
+<rect class="b4" x="190" y="170" width="230" height="28" rx="5"/>
+<text class="ts" x="305" y="184" text-anchor="middle" dominant-baseline="middle">约 92 Mbps，多设备抢信道</text>
+<text class="ta" x="380" y="220" text-anchor="middle">标称 200 Mbps 的信道，实测跑到 90 多很正常</text>
+<rect class="bg" x="40" y="234" width="680" height="28" rx="9"/>
+<text class="ts" x="380" y="248" text-anchor="middle" dominant-baseline="middle">所以「实测只有标称的一半」通常不是故障，是这三块的累积</text>
+</svg>
+<figcaption>图 3：三块里只有第一块是物理定律，另外两块是工程选择</figcaption>
+</figure>
+
+**第一块的冗余不能省。** 纠错码（LDPC、Turbo 码）用两成的带宽换来接近香农极限的可靠性。不加的话，信噪比稍差一点误码率就会飙升，重传反而更亏——**这和前面校验码那一章「检错还是纠错取决于能不能重传」是同一个权衡**，而无线链路上重传很贵，所以选了纠错。
+
+**第二块和第三块是协议设计的结果。** 802.11 每发一帧要等确认、要退避、要留帧间隙；设备越多，退避等待越长。这是 CSMA/CA 的固有代价——它用「先听后发」换来了不需要中央协调，代价就是信道利用率。
+
+一个很实际的推论：**无线网络的实际吞吐随接入设备数快速下降**，而有线交换网络基本不会（每个端口独占带宽）。所以会议室里五十个人连同一个 AP 卡顿，不是 AP 性能不够，是信道只有一个、大家在排队。
+
+**这也是 WiFi 6 引入 OFDMA 的原因**：把一个信道切成多个子信道，让多个设备同时传小包，而不是轮流独占整个信道——**它优化的正是上图第三块**。
+''')
 )
 
 write(
@@ -376,23 +534,84 @@ write(
    '隔离广播域、提升安全与管理灵活性；跨 VLAN 通信仍需路由。'),
   ('为什么隧道环境容易出现大包不通？',
    '封装增加了头部，路径有效 MTU 变小；若 PMTUD 被拦截，就会出现小包通大包不通。')],
- example=('MTU 探测', '''```bash
-# IPv4: 1500 MTU 对应 ICMP payload 1472（20 IP + 8 ICMP）
-ping -M do -s 1472 8.8.8.8
+ example=('MTU 探测', r'''
+用 ping 带「不分片」标志，二分法找出路径 MTU：
 
-# 逐步减小 payload，找到可通过的最大值
-ping -M do -s 1372 8.8.8.8
+```bash
+# -M do 禁止分片，-s 是 ICMP 数据长度（不含头）
+ping -M do -s 1472 example.com    # 1472 + 8 + 20 = 1500，刚好
+ping -M do -s 1473 example.com    # 报 "Frag needed"，说明 MTU < 1501
+```
 
-# Linux 查看接口 MTU
-ip link show eth0
-```'''),
- advanced=('生成树与环路', '''二层环路会导致广播风暴。STP/RSTP 通过阻塞冗余链路消除环路，故障时再启用备份路径。
+几个常见环境的实际 MTU：
 
-工程要点：
+| 环境 | MTU | 能 ping 的最大 -s |
+| --- | --- | --- |
+| 标准以太网 | 1500 | 1472 |
+| PPPoE 拨号 | 1492 | 1464 |
+| IPsec 隧道 | 约 1400 | 约 1372 |
+| WireGuard | 1420 | 1392 |
+| 数据中心巨型帧 | 9000 | 8972 |
 
-- 接入层开启 STP 边缘端口，避免终端接入时等待收敛；
-- 环路一旦形成，交换机会 CPU 飙升、MAC 表震荡；
-- 云环境中很多二层转发被软件实现，环路危害同样存在。''')
+**那个 -s 的值等于 MTU 减 28**（IP 头 20 + ICMP 头 8），这是最容易算错的地方。
+
+MTU 配错的典型症状很有特点：
+
+```text
+ping 通、小请求正常、SSH 能登录
+但下载大文件卡住、HTTPS 握手到证书那一步挂掉
+```
+
+**原因是握手包都很小，而证书链和数据传输会产生满 MTU 的包。** 这些大包在中间某一跳被丢了，而且如果那一跳没有正确返回 ICMP「需要分片」消息（被防火墙拦了是常事），发送端根本不知道该减小包——这就是 PMTUD 黑洞。
+
+应急处理是降 MSS：
+
+```bash
+# 让 TCP 协商时就把段大小压下去
+iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN \
+  -j TCPMSS --clamp-mss-to-pmtu
+```
+
+**这是网关设备上最常见的一条规则**，它存在的全部理由就是「ICMP 经常被拦，PMTUD 不可靠」。
+'''),
+ advanced=('生成树与环路', r'''
+二层网络里接错一根线的后果，比三层严重得多：
+
+<figure class="fig">
+<svg viewBox="0 0 760 276" class="dg" role="img" aria-label="图 3：二层环路导致广播帧无限循环并指数放大">
+<text class="th" x="380" y="28" text-anchor="middle">一个广播帧，在环里永远转下去</text>
+<rect class="b1" x="120" y="62" width="150" height="40" rx="8"/>
+<text class="ts" x="195" y="82" text-anchor="middle" dominant-baseline="middle">交换机 A</text>
+<rect class="b1" x="490" y="62" width="150" height="40" rx="8"/>
+<text class="ts" x="565" y="82" text-anchor="middle" dominant-baseline="middle">交换机 B</text>
+<rect class="b1" x="305" y="148" width="150" height="40" rx="8"/>
+<text class="ts" x="380" y="168" text-anchor="middle" dominant-baseline="middle">交换机 C</text>
+<line class="la" x1="270" y1="82" x2="486" y2="82" marker-end="url(#arr-a)"/>
+<line class="la" x1="565" y1="102" x2="455" y2="150" marker-end="url(#arr-a)"/>
+<line class="la" x1="305" y1="160" x2="200" y2="106" marker-end="url(#arr-a)"/>
+<text class="ts" x="380" y="72" text-anchor="middle">广播帧</text>
+<text class="ta" x="380" y="216" text-anchor="middle">三层没有 TTL 那样的跳数限制，帧会一直转</text>
+<rect class="bg" x="40" y="230" width="680" height="40" rx="9"/>
+<text class="ts" x="380" y="248" text-anchor="middle" dominant-baseline="middle">每台交换机还会向其他所有端口复制一份，于是指数放大</text>
+<text class="ts" x="380" y="264" text-anchor="middle" dominant-baseline="middle">几秒钟就能把整个二层域的带宽吃光，这叫广播风暴</text>
+</svg>
+<figcaption>图 3：以太网帧头里没有 TTL 字段，这是环路致命的根本原因</figcaption>
+</figure>
+
+**三层为什么没这个问题？** 因为 IP 头里有 TTL，每经过一个路由器减一，到 0 就丢弃。路由环路会让包绕几十跳后消失，顶多浪费点带宽。**以太网帧头没有这个字段**，所以帧一旦进了环就永远出不来。
+
+生成树协议（STP）的作用就是**主动把某些端口阻塞掉**，把带环的物理拓扑裁成一棵无环的树：
+
+```text
+物理上  A—B、B—C、C—A 三条线都插着
+逻辑上  STP 把 C—A 那条阻塞，变成 A—B—C 一条链
+A—B 断了  STP 重新计算，把 C—A 放开
+```
+
+它的代价是**收敛时间**：经典 STP 要 30 到 50 秒，这期间网络不通。RSTP 优化到几秒，但在大二层里仍然是个风险。
+
+**所以现代数据中心的做法是不用 STP，改成三层到接入**：每台交换机之间跑路由协议（有 TTL 保护），二层域缩到单个机架甚至单台交换机。环路问题从「要靠协议解决」变成「结构上不存在」——**这比优化 STP 的收敛时间有效得多**。
+''')
 )
 
 print('overview + physical done')

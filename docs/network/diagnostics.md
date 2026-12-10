@@ -115,16 +115,45 @@ traceroute 通过递增 TTL 让每跳回 ICMP Time Exceeded——**每个探测�
 
 ## 例子：一次排查记录
 
+现象：从 A 机访问 B 机的 8080 端口超时，但 ping 得通。按层往上走：
+
 ```bash
-ip addr show eth0        # 192.168.1.23/24
-ip route get 10.0.0.5    # via 192.168.1.1
-arp -a | grep 192.168.1.1  # 有 MAC
-ping -c 3 192.168.1.1    # 通
-ping -c 3 10.0.0.5       # 不通
-nc -vz 10.0.0.5 8080     # 超时
+# 三层通不通
+ping -c3 10.0.0.5                     # 通，0% 丢包，RTT 0.3 ms
+
+# 四层通不通
+nc -vz 10.0.0.5 8080                  # 超时
+nc -vz 10.0.0.5 22                    # 成功
+
+# 对端在不在听
+ssh 10.0.0.5 'ss -tlnp | grep 8080'
+# LISTEN 0 128 127.0.0.1:8080          ← 找到了
 ```
 
-结论：链路与网关正常，问题在远端主机、路由或防火墙。
+**根因是服务绑在 `127.0.0.1` 而不是 `0.0.0.0`**，外部根本连不上。
+
+整个过程四条命令，每条排除一类可能：
+
+| 命令 | 排除了什么 |
+| --- | --- |
+| `ping` | 三层不通、路由问题、物理链路 |
+| `nc -vz 8080` | 确认问题出在四层以上 |
+| `nc -vz 22` | 排除「防火墙把整台机器挡了」 |
+| `ss -tlnp` | 区分「没监听」「监听在别的地址」「被防火墙挡」 |
+
+**第三条最容易被跳过，但它很关键**：如果 22 也连不上，说明是网络路径上的防火墙；只有 8080 连不上，才轮到查服务本身。
+
+如果 `ss` 显示监听在 `0.0.0.0:8080` 却还是连不上，下一步是看防火墙：
+
+```bash
+# 对端的入站规则
+ssh 10.0.0.5 'iptables -L INPUT -n -v --line-numbers'
+
+# 还是不行就抓包，看 SYN 到没到
+ssh 10.0.0.5 'tcpdump -ni any port 8080 -c 10'
+```
+
+**抓包是最后一步，也是最确定的一步**：SYN 到了但没有 SYN+ACK，是对端拒绝或丢弃；SYN 根本没到，问题在路径上。
 
 ## 深化：ICMP 被限速很常见
 
@@ -137,15 +166,50 @@ nc -vz 10.0.0.5 8080     # 超时
 
 ## 进阶：ARP 欺骗与防护
 
-ARP 协议无认证，攻击者可以发送伪造的 ARP Reply，让受害主机把流量发到攻击者机器（中间人）。
+二层没有任何身份验证，这是 ARP 欺骗成立的全部原因：
 
-防护手段：
+<figure class="fig">
+<svg viewBox="0 0 760 272" class="dg" role="img" aria-label="图 3：攻击者伪造 ARP 应答把流量引到自己这里">
+<text class="th" x="380" y="28" text-anchor="middle">谁都可以说「网关的 MAC 是我」</text>
+<rect class="b1" x="30" y="66" width="150" height="40" rx="8"/>
+<text class="ts" x="105" y="86" text-anchor="middle" dominant-baseline="middle">主机 A</text>
+<text class="ts" x="265" y="76" text-anchor="middle">谁是 10.0.0.1</text>
+<line class="l" x1="180" y1="90" x2="348" y2="90" marker-end="url(#arr)"/>
+<rect class="b2" x="350" y="66" width="150" height="40" rx="8"/>
+<text class="ts" x="425" y="86" text-anchor="middle" dominant-baseline="middle">真网关</text>
+<rect class="b4" x="350" y="126" width="150" height="40" rx="8"/>
+<text class="ts" x="425" y="146" text-anchor="middle" dominant-baseline="middle">攻击者</text>
+<line class="la" x1="350" y1="140" x2="182" y2="104" marker-end="url(#arr-a)"/>
+<text class="ta" x="610" y="146" text-anchor="middle">抢先回一个假应答</text>
+<text class="ta" x="380" y="202" text-anchor="middle">A 的 ARP 表被改写，之后所有出网流量都先到攻击者手里</text>
+<rect class="bg" x="40" y="216" width="680" height="46" rx="9"/>
+<text class="ts" x="380" y="234" text-anchor="middle" dominant-baseline="middle">ARP 协议里没有任何签名或认证，收到就信，后到的覆盖先到的</text>
+<text class="ts" x="380" y="254" text-anchor="middle" dominant-baseline="middle">甚至不用等请求，直接发免费 ARP 就能主动污染别人的表</text>
+</svg>
+<figcaption>图 3：这不是实现 bug，是协议设计年代就没考虑这件事</figcaption>
+</figure>
 
-- 交换机开启 DHCP Snooping 与动态 ARP 检测（DAI）；
-- 关键主机配置静态 ARP 条目；
-- 使用 802.1X 或网络访问控制。
+**检测很简单，防护要靠别的层。**
 
-在云虚拟网络中，底层已替代了传统 ARP 广播，但同理的「邻居解析」机制仍存在。
+检测：
+
+```bash
+# 看 ARP 表里有没有同一个 MAC 对应多个 IP，或者网关 MAC 变了
+ip neigh show
+arpwatch -i eth0        # 持续监控 MAC 变化并告警
+```
+
+防护手段按部署位置分三类：
+
+| 位置 | 手段 | 实际效果 |
+| --- | --- | --- |
+| 主机 | 静态 ARP 绑定 | 有效，但运维成本高，设备一换就要改 |
+| **交换机** | **DAI（动态 ARP 检测）** | **最有效**，在源头丢掉伪造的 ARP |
+| 应用 | 全链路 TLS | 拦不住劫持，但能让劫持者看不到也改不了 |
+
+**第二行是真正的解法。** 交换机配合 DHCP Snooping 建立「哪个端口对应哪个 IP 和 MAC」的绑定表，不符合的 ARP 直接丢弃。这从源头解决问题，而且对终端透明。
+
+**第三行是现实中最可靠的兜底。** 即使流量被引到攻击者那里，全站 HTTPS 加上证书校验，攻击者既看不到内容也改不了——**他只能知道「A 在访问某个 IP」，这就是零信任思路的起点**：不假设网络内部是安全的，而是让每一跳都自己验证。
 
 ## 常见坑
 
